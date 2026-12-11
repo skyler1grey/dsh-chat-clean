@@ -1,0 +1,38 @@
+{
+  "name": "@local/dsh-chat-clean",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.js",
+  "description": "Chat（轻量对话）的无 system-reminder 变体：同样的空提示词、零工具、关思考，但不注入任何运行时上下文。",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "agent-preset",
+    "chat"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/skyler1grey/dsh-chat-clean.git"
+  },
+  "homepage": "https://github.com/skyler1grey/dsh-chat-clean#readme",
+  "bugs": {
+    "url": "https://github.com/skyler1grey/dsh-chat-clean/issues"
+  },
+  "dependencies": {
+    "dsh-plugin-chat-mode": "https://github.com/XiaoFeng7418/dsh-plugin-chat-mode/releases/download/v0.4.1/dsh-plugin-chat-mode-0.4.1.tgz"
+  }
+}
