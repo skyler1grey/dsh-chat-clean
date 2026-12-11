@@ -1,0 +1,11 @@
+{
+  "package": "dsh-plugin-chat-mode",
+  "version": "0.4.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XiaoFeng7418/dsh-plugin-chat-mode.git"
+  },
+  "vendoredFrom": "npm tarball / GitHub release asset",
+  "reason": "DSH profiles use a hoisted pnpm linker; keeping the dependency inside this bundle makes `dsh plugin add <url>` sufficient."
+}
