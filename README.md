@@ -65,26 +65,15 @@ scoped 条目会遮蔽同名全局条目（`dsh-system-prompt` 的约定），�
 
 设置 → 插件 里停用 `@local/dsh-chat-clean`，或在 profile 目录执行 `dsh plugin remove @local/dsh-chat-clean`。
 
-## 用 WebDAV 同步到其它电脑
-
-这个目录本身就放在 `~/.dsh/local-bundles/dsh-chat-clean`（`~` 指各台电脑自己的 DSH 主目录），profile 里的依赖写成相对路径 `link:../../local-bundles/dsh-chat-clean`，所以两台机器都能解析到同一个位置。
-
-1. WebDAV 同步卡片 → 同步内容 → **附加目录**：勾上开关，点「选择目录」选这个目录（主目录内的路径会自动记成 `~/local-bundles/dsh-chat-clean`）。
-2. **已安装插件**保持开启：它带走 `package.json` 里的依赖和 `dsh.profile.bundles` 里的 `@local/dsh-chat-clean`。
-3. 「立即同步」。
-4. 另一台电脑同步后点「安装缺少的插件」，再重启 DSH，预设列表里就有「Chat（无提醒）」。
-
-附加目录只增不删，且有上限（5 条 / 每目录 2000 文件 / 8 MiB），这个包只有四个文件，绰绰有余。改动这里的源码后，本机是即时生效的（profile 里是指向这里的 link），远端要再同步一次并重装插件。
-
 ## 安装（一条命令）
 
 ```sh
 dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.0/local-dsh-chat-clean-0.1.0.tgz
 ```
 
-装完重启 DSH，新建对话时预设里选「Chat（无提醒）」。
+装完重启 DSH，新建对话时预设里选「Chat（无提醒）」。不需要另外安装任何东西：`dsh-plugin-chat-mode` v0.4.1 的源码（MIT）已经内置在 `vendor/chat-mode/`，见那里的 `SOURCE.json`。
 
-这个包把 `dsh-plugin-chat-mode` 声明成了依赖，pnpm 用 hoisted 链接器会把它一起装到 profile 根上，所以不需要你先手动装 chat-mode。前提是：
+前提：
 
 - DSH `>=0.2.2-rc.1 <0.3.0`（需要 preset roster、`systemPrompt.section/context`、`agent/inbox/claimed`）；
 - 能访问 GitHub 的 Release 直链；
