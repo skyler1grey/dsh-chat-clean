@@ -1,0 +1,54 @@
+# Chat（无提醒）— a copy of the shipped Chat（轻量对话）preset with one change:
+# the required `working-directory:current` runtime context is shadowed by an
+# empty same-named entry, so no <system-reminder> snapshot reaches the request.
+#
+# Everything else is the `chat` preset's own tree (see
+# node_modules/dsh-plugin-chat-mode/cordis.patch.yml): no tool rows, the
+# isolated deepseek-official web runtime, and compaction. The `chat-mode` row
+# keeps its defaults, including the tone prompt and disabled thinking.
+- insert:
+    - id: preset-chat-clean
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: chat-clean
+        name: Chat（无提醒）
+        description: 与 Chat（轻量对话）相同，但不注入任何 <system-reminder> 运行时上下文。
+        order: 5
+        plugins:
+          - id: chat-mode
+            name: dsh-plugin-chat-mode
+            config:
+              # No system prompt at all: the complete section renders empty, so
+              # the request carries no `system` field (and older system nodes
+              # are cleared).
+              promptMode: empty
+              # Never send a temperature; thinking stays off via defaultThinking.
+              temperature: null
+              defaultThinking: off
+              webSearchProvider: deepseek-official
+          # The only addition: shadows working-directory:current with empty text.
+          - id: chat-clean-context
+            name: '@local/dsh-chat-clean'
+          - id: chat-web
+            name: cordis:group
+            group: true
+            isolate:
+              web: true
+            config:
+              - id: chat-web-runtime
+                name: '@deepseek-ai/dsh-web'
+                config:
+                  searchProvider: deepseek-official
+                  fetchProvider: http
+              - id: chat-web-search
+                name: '@deepseek-ai/dsh-web-search-deepseek'
+              - id: chat-web-fetch
+                name: '@deepseek-ai/dsh-web-fetch-http'
+          - id: chat-compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
