@@ -20,7 +20,7 @@
  *    (agent contributions shadow same-named outer ones), which yields an empty
  *    prompt regardless of how the session was created.
  *
- * @module @local/dsh-chat-clean
+ * @module @skyler1grey/dsh-chat-clean
  */
 
 export const name = 'chat-clean-context'
