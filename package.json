@@ -13,7 +13,9 @@
   "files": [
     "index.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "vendor"
   ],
   "keywords": [
     "dsh",
@@ -31,8 +33,5 @@
   "homepage": "https://github.com/skyler1grey/dsh-chat-clean#readme",
   "bugs": {
     "url": "https://github.com/skyler1grey/dsh-chat-clean/issues"
-  },
-  "dependencies": {
-    "dsh-plugin-chat-mode": "https://github.com/XiaoFeng7418/dsh-plugin-chat-mode/releases/download/v0.4.1/dsh-plugin-chat-mode-0.4.1.tgz"
   }
 }
