@@ -16,7 +16,7 @@
         order: 5
         plugins:
           - id: chat-mode
-            name: '@local/dsh-chat-clean/vendor/chat-mode/index.js'
+            name: '@skyler1grey/dsh-chat-clean/vendor/chat-mode/index.js'
             config:
               # No system prompt at all: the complete section renders empty, so
               # the request carries no `system` field (and older system nodes
@@ -28,7 +28,7 @@
               webSearchProvider: deepseek-official
           # The only addition: shadows working-directory:current with empty text.
           - id: chat-clean-context
-            name: '@local/dsh-chat-clean'
+            name: '@skyler1grey/dsh-chat-clean'
           - id: chat-web
             name: cordis:group
             group: true
