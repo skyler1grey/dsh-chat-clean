@@ -1,9 +1,9 @@
 {
-  "name": "@local/dsh-chat-clean",
+  "name": "@skyler1grey/dsh-chat-clean",
   "version": "0.1.0",
   "type": "module",
   "main": "index.js",
-  "description": "Chat（轻量对话）的无 system-reminder 变体：同样的空提示词、零工具、关思考，但不注入任何运行时上下文。",
+  "description": "Chat（无提醒）：无系统提示、无运行时 reminder、零工具、无 temperature 的 DSH agent preset",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
