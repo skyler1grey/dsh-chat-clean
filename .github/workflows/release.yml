@@ -1,0 +1,21 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - run: mkdir -p dist && pnpm pack --pack-destination dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tgz
