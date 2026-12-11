@@ -1,4 +1,4 @@
-# Chat（无提醒）— @local/dsh-chat-clean
+# Chat（无提醒）— @skyler1grey/dsh-chat-clean
 
 在 **Chat（轻量对话）** 的基础上，去掉唯一还会出现的 `<system-reminder>`：工作目录那条运行时上下文。
 
@@ -63,12 +63,12 @@ scoped 条目会遮蔽同名全局条目（`dsh-system-prompt` 的约定），�
 
 ## 卸载
 
-设置 → 插件 里停用 `@local/dsh-chat-clean`，或在 profile 目录执行 `dsh plugin remove @local/dsh-chat-clean`。
+设置 → 插件 里停用 `@skyler1grey/dsh-chat-clean`，或在 profile 目录执行 `dsh plugin remove @skyler1grey/dsh-chat-clean`。
 
 ## 安装（一条命令）
 
 ```sh
-dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.0/local-dsh-chat-clean-0.1.0.tgz
+dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.0/skyler1grey-dsh-chat-clean-0.1.0.tgz
 ```
 
 装完重启 DSH，新建对话时预设里选「Chat（无提醒）」。不需要另外安装任何东西：`dsh-plugin-chat-mode` v0.4.1 的源码（MIT）已经内置在 `vendor/chat-mode/`，见那里的 `SOURCE.json`。
