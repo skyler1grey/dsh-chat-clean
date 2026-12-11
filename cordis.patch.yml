@@ -16,7 +16,7 @@
         order: 5
         plugins:
           - id: chat-mode
-            name: dsh-plugin-chat-mode
+            name: '@local/dsh-chat-clean/vendor/chat-mode/index.js'
             config:
               # No system prompt at all: the complete section renders empty, so
               # the request carries no `system` field (and older system nodes
