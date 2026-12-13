@@ -1,6 +1,6 @@
 {
   "name": "@skyler1grey/dsh-chat-clean",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "main": "index.js",
   "description": "Chat（无提醒）：无系统提示、无运行时 reminder、零工具、无 temperature 的 DSH agent preset",
@@ -24,7 +24,7 @@
     "chat"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   },
   "repository": {
     "type": "git",
