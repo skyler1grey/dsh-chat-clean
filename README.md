@@ -63,20 +63,28 @@ scoped 条目会遮蔽同名全局条目（`dsh-system-prompt` 的约定），�
 
 ## 卸载
 
-设置 → 插件 里停用 `@skyler1grey/dsh-chat-clean`，或在 profile 目录执行 `dsh plugin remove @skyler1grey/dsh-chat-clean`。
+左侧栏的「插件」面板里停用 `@skyler1grey/dsh-chat-clean`（DSH 0.3 起插件管理在侧栏面板，不在设置里），或在 profile 目录执行 `dsh plugin remove @skyler1grey/dsh-chat-clean`。
 
 ## 安装（一条命令）
 
 ```sh
-dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.0/skyler1grey-dsh-chat-clean-0.1.0.tgz
+dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.1/skyler1grey-dsh-chat-clean-0.1.1.tgz
 ```
 
 装完重启 DSH，新建对话时预设里选「Chat（无提醒）」。不需要另外安装任何东西：`dsh-plugin-chat-mode` v0.4.1 的源码（MIT）已经内置在 `vendor/chat-mode/`，见那里的 `SOURCE.json`。
 
 前提：
 
-- DSH `>=0.2.2-rc.1 <0.3.0`（需要 preset roster、`systemPrompt.section/context`、`agent/inbox/claimed`）；
+- DSH `>=0.2.2-rc.1 <0.4.0`（0.2.2 起，含 0.3.x；需要 preset roster、`systemPrompt.section/context`、`agent/inbox/claimed`）；
 - 能访问 GitHub 的 Release 直链；
 - `dsh headless` 不组合预设，用不了。
 
 打包：`pnpm pack`；推 `v*` tag 会触发 `.github/workflows/release.yml` 自动打包并挂到 Release。
+
+## 更新记录
+
+### 0.1.1 — DSH 0.3 兼容
+
+只改了 `engines.dsh`：原来写死 `>=0.2.2-rc.1 <0.3.0-0`，DSH 升到 `0.3.0-rc.1` 后会被判为不兼容而拒绝加载；现在额外接受 `>=0.3.0-rc.1 <0.4.0-0`，0.2.x 仍然支持。插件代码没有改动。
+
+兼容性核对（对照安装包 `@deepseek-ai/dsh` 0.3.0-rc.1）：本包与内置的 `dsh-plugin-chat-mode` v0.4.1 用到的 `systemPrompt.context/section/getContextOrder`、`ctx.commands`、`ctx.tools`、`ctx.web`，以及 `agent/created`、`agent/disposed`、`agent/inbox/claimed`、`agent/pre-step`、`agent/request`、`llm/stream`、`agent-preset/selected` 这些事件在 0.3.0-rc.1 里都仍然存在（`agent/request` 由 `dsh-agent-loop` 分发、`dsh-timeline` 监听），预设 patch 的 `insert` / `cordis:group` / `isolate` 写法也照旧。
