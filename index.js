@@ -1,7 +1,7 @@
 /**
  * Make Chat（无提醒）actually empty.
  *
- * Two contributions are removed here, for two different reasons:
+ * Two prompt contributions are removed here, for two different reasons:
  *
  * 1. `working-directory:current` — `@deepseek-ai/dsh-working-directory`
  *    registers it with `required: true`, so it survives `complete: true`,
@@ -20,13 +20,19 @@
  *    (agent contributions shadow same-named outer ones), which yields an empty
  *    prompt regardless of how the session was created.
  *
+ * A third leak is global: computer-use injects `cua_run_code` (and PTC then
+ * emits a fresh-environment reminder) into every non-raw preset. The local
+ * `cua-visibility.js` filter hides that tool from chat-clean only.
+ *
  * @module @skyler1grey/dsh-chat-clean
  */
 
+import { installCuaVisibilityFilter } from './cua-visibility.js'
+
 export const name = 'chat-clean-context'
 
-/** The context and section registries live on this service. */
-export const inject = ['systemPrompt']
+/** The context and section registries live on systemPrompt; tools is filtered too. */
+export const inject = ['systemPrompt', 'tools']
 
 /** Context owned by dsh-working-directory. */
 export const CWD_CONTEXT = 'working-directory:current'
@@ -54,6 +60,9 @@ export function apply(ctx) {
       /* logging must never break a chat */
     }
   }
+
+  const disposeVisibilityFilter = installCuaVisibilityFilter(ctx, warn)
+  ctx.effect(() => disposeVisibilityFilter, 'chat-clean.cua-visibility-filter')
 
   /** @type {WeakMap<object, () => void>} */
   const shadows = new WeakMap()

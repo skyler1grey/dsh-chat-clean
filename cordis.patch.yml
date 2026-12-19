@@ -1,11 +1,10 @@
-# Chat（无提醒）— a copy of the shipped Chat（轻量对话）preset with one change:
-# the required `working-directory:current` runtime context is shadowed by an
-# empty same-named entry, so no <system-reminder> snapshot reaches the request.
+# Chat（无提醒）— the shipped Chat（轻量对话）preset with its prompt, working-directory
+# reminder, and globally injected computer-use program removed from the main request.
 #
-# Everything else is the `chat` preset's own tree (see
-# node_modules/dsh-plugin-chat-mode/cordis.patch.yml): no tool rows, the
-# isolated deepseek-official web runtime, and compaction. The `chat-mode` row
-# keeps its defaults, including the tone prompt and disabled thinking.
+# The preset-scoped plugin shadows the prompt and working-directory sections and
+# hides `cua_run_code` for this preset only, which also prevents the PTC reminder.
+# The rest of the tree is the `chat` preset's own: no tool rows, the isolated
+# deepseek-official web runtime, compaction, and thinking disabled.
 - insert:
     - id: preset-chat-clean
       name: '@deepseek-ai/dsh-agent-preset'
@@ -26,7 +25,7 @@
               temperature: null
               defaultThinking: off
               webSearchProvider: deepseek-official
-          # The only addition: shadows working-directory:current with empty text.
+          # Shadows the work-directory reminder, agent tone prompt, and CUA program.
           - id: chat-clean-context
             name: '@skyler1grey/dsh-chat-clean'
           - id: chat-web

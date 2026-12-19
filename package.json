@@ -1,9 +1,9 @@
 {
   "name": "@skyler1grey/dsh-chat-clean",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "main": "index.js",
-  "description": "Chat（无提醒）：无系统提示、无运行时 reminder、零工具、无 temperature 的 DSH agent preset",
+  "description": "Chat（无提醒）：移除主对话的系统提示与运行时 reminder，并隐藏全局注入的 CUA 工具",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -12,6 +12,7 @@
   "license": "MIT",
   "files": [
     "index.js",
+    "cua-visibility.js",
     "cordis.patch.yml",
     "README.md",
     "LICENSE",
