@@ -33,8 +33,25 @@ const originalPrepare = async () => ({
   accept: async () => { accepted += 1; },
 });
 const registry = { prepare: originalPrepare };
-const root = { get: name => ({ agents, agentPresets: presets, sessionLogDeepSeek: logs, deepseekLlmApiExtensions: registry, sessionTitle: titles })[name] };
-const ctx = { root };
+
+// Minimal stand-in for PiAiAdapter + pi-ai's Models.streamSimple. The wrapper
+// must inject onPayload only for chat-clean sessions and leave other sessions alone.
+const piSnapshot = {
+  models: {
+    streamSimple(model, context, options) {
+      return { model, context, options };
+    },
+  },
+};
+class FakePiAiAdapter {
+  current() { return piSnapshot; }
+  streamWithSnapshot() {}
+}
+const piAdapter = new FakePiAiAdapter();
+const originalPiCurrent = Object.getPrototypeOf(piAdapter).current;
+const llm = { adapters: new Map([['new-api', { adapter: piAdapter }]]) };
+const root = { get: name => ({ agents, agentPresets: presets, sessionLogDeepSeek: logs, deepseekLlmApiExtensions: registry, sessionTitle: titles, llm })[name] };
+const ctx = { root, on() { return () => {}; } };
 const cleanAgent = { ctx: { preset: 'chat-clean' } };
 const standardAgent = { ctx: { preset: 'standard' } };
 agents.set('session-clean', cleanAgent);
@@ -44,6 +61,43 @@ const dispose = installWireMinimal(ctx, message => warnings.push(message));
 assert.equal(warnings.length, 0);
 assert.equal(exclusion({ sessionId: 'session-clean' }), true);
 assert.equal(exclusion({ sessionId: 'session-standard' }), false);
+
+// Custom OpenAI-compatible pi-ai route: only model/messages/stream may leave,
+// and assistant reasoning fields/content blocks are stripped from the payload.
+const wrappedSnapshot = piAdapter.current();
+assert.notEqual(Object.getPrototypeOf(piAdapter).current, originalPiCurrent);
+const cleanPi = wrappedSnapshot.models.streamSimple(
+  { api: 'openai-completions', id: 'gpt-6' }, { messages: [] }, { sessionId: 'session-clean' },
+);
+assert.equal(typeof cleanPi.options.onPayload, 'function');
+const rawPiPayload = {
+  model: 'gpt-6',
+  messages: [
+    { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+    { role: 'assistant', content: [{ type: 'reasoning', text: 'secret' }, { type: 'text', text: 'ok' }], reasoning_content: 'secret', tool_calls: [] },
+    { role: 'user', content: [{ type: 'text', text: 'again', cache_control: { type: 'ephemeral' } }] },
+  ],
+  stream: true,
+  stream_options: { include_usage: true },
+  store: false,
+  max_completion_tokens: 128000,
+  temperature: 1,
+  tools: [{ type: 'function', function: { name: 'x' } }],
+};
+const filteredPi = await cleanPi.options.onPayload(rawPiPayload, { api: 'openai-completions' });
+assert.deepEqual(filteredPi, {
+  model: 'gpt-6',
+  stream: true,
+  messages: [
+    { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [{ type: 'text', text: 'again' }] },
+  ],
+});
+const standardPi = wrappedSnapshot.models.streamSimple(
+  { api: 'openai-completions', id: 'gpt-6' }, { messages: [] }, { sessionId: 'session-standard' },
+);
+assert.equal(standardPi.options.onPayload, undefined);
 
 // Main request: only model/stream/messages and visible assistant text survive.
 const cleanBody = {
@@ -116,4 +170,5 @@ assert.equal(registry.prepare, originalPrepare);
 assert.equal(titles.startPending, originalStart);
 assert.equal(titles.refresh, originalRefresh);
 assert.equal(disposedExclusion, true);
+assert.equal(Object.getPrototypeOf(piAdapter).current, originalPiCurrent);
 console.log('wire-minimal unit checks passed');

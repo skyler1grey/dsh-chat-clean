@@ -3,8 +3,9 @@
  *
  * The requirement for chat-clean is "only the chat content". After the normal
  * clean preset helpers have removed reminders/tools/system, this module trims
- * the exact JSON prepared by the DeepSeek adapter down to the minimum protocol
- * envelope plus visible conversation text, for chat-clean sessions only:
+ * the exact JSON prepared by both the built-in DeepSeek adapter and the
+ * OpenAI-compatible pi-ai adapter down to the minimum protocol envelope plus
+ * visible conversation text, for chat-clean sessions only:
  *
  *   - body is reduced to only `model`, `stream`, `messages` (the DeepSeek
  *     Messages endpoint accepts omission of `max_tokens`; verified with HTTP
@@ -12,6 +13,10 @@
  *     `stop`, `max_tokens` and `system` are removed;
  *   - hidden reasoning blocks in assistant history are removed from `messages`,
  *     so only visible user/assistant chat text is sent back on later turns;
+ *   - for pi-ai `openai-completions` routes (custom gateways such as
+ *     new-api), an injected `onPayload` hook applies the same allowlist and
+ *     removes generated extras such as `max_completion_tokens`, `store` and
+ *     `stream_options`;
  *   - automatic model-generated session titles are suppressed for chat-clean
  *     sessions, so there is no extra title-LLM request (the local fallback title
  *     still works and does not use the network);
@@ -27,8 +32,11 @@
 
 const STATE = Symbol.for('@skyler1grey/dsh-chat-clean/wire-minimal-state')
 const TITLE_STATE = Symbol.for('@skyler1grey/dsh-chat-clean/wire-minimal-title-state')
+const PI_STATE = Symbol.for('@skyler1grey/dsh-chat-clean/wire-minimal-pi-state')
+const PI_MODELS_PATCHED = Symbol.for('@skyler1grey/dsh-chat-clean/wire-minimal-pi-models-patched')
 const KEEP_BODY_KEYS = new Set(['model', 'stream', 'messages'])
-const HIDDEN_REASONING_TYPES = new Set(['thinking', 'redacted_thinking'])
+const HIDDEN_REASONING_TYPES = new Set(['thinking', 'redacted_thinking', 'reasoning'])
+const HIDDEN_PI_REASONING_FIELDS = ['reasoning_content', 'reasoning', 'reasoning_text', 'reasoning_details', 'reasoning_opaque']
 const LOG_FIELD = 'dsh_session_log'
 const PACKAGES_FIELD = 'dsh_plugin_packages'
 
@@ -87,6 +95,139 @@ function minimizeBody(body) {
   }
 }
 
+/** Apply the visible-chat-only allowlist to a pi-ai OpenAI-completions payload.
+ * @param {any} payload
+ * @param {any} model
+ */
+function minimizePiPayload(payload, model) {
+  if (payload === null || typeof payload !== 'object' || model?.api !== 'openai-completions') return
+  for (const key of Object.keys(payload)) {
+    if (!KEEP_BODY_KEYS.has(key)) delete payload[key]
+  }
+  if (!Array.isArray(payload.messages)) return
+  for (const message of payload.messages) {
+    if (message === null || typeof message !== 'object') continue
+    for (const key of Object.keys(message)) {
+      if (key !== 'role' && key !== 'content') delete message[key]
+    }
+    for (const field of HIDDEN_PI_REASONING_FIELDS) delete message[field]
+    if (!Array.isArray(message.content)) continue
+    message.content = message.content.filter(block => !HIDDEN_REASONING_TYPES.has(block?.type))
+    for (const block of message.content) {
+      if (block !== null && typeof block === 'object') delete block.cache_control
+    }
+  }
+}
+
+/**
+ * Wrap the snapshot's pi-ai stream entry for this adapter prototype so a
+ * chat-clean call receives an onPayload hook before the SDK serializes HTTP.
+ * @param {any} models
+ * @param {any} state
+ */
+function wrapPiSnapshot(models, state) {
+  if (models === null || typeof models !== 'object' || typeof models.streamSimple !== 'function' || models[PI_MODELS_PATCHED] === true) return
+  const originalStreamSimple = models.streamSimple
+  const wrappedStreamSimple = function(model, context, options) {
+    if (options !== null && typeof options === 'object' && typeof options.sessionId === 'string') {
+      let own = false
+      for (const predicate of state.predicates.values()) {
+        try {
+          if (predicate(options.sessionId)) { own = true; break }
+        } catch { /* a failing owner predicate must not affect other sessions */ }
+      }
+      if (own) {
+        const previous = options.onPayload
+        const onPayload = async (payload, payloadModel) => {
+          let next = payload
+          if (typeof previous === 'function') {
+            const changed = await previous(payload, payloadModel)
+            if (changed !== undefined) next = changed
+          }
+          minimizePiPayload(next, payloadModel ?? model)
+          return next
+        }
+        return originalStreamSimple.call(this, model, context, { ...options, onPayload })
+      }
+    }
+    return originalStreamSimple.call(this, model, context, options)
+  }
+  models.streamSimple = wrappedStreamSimple
+  Object.defineProperty(models, PI_MODELS_PATCHED, { value: true, configurable: true })
+}
+
+/**
+ * Patch PiAiAdapter.prototype.current to wrap each snapshot's pi-ai stream.
+ * @param {any} prototype
+ * @param {any} ownerCtx
+ * @param {(sessionId: string) => boolean} isOwnSession
+ */
+function patchPiAdapterPrototype(prototype, ownerCtx, isOwnSession) {
+  if (prototype === null || typeof prototype !== 'object' || typeof prototype.current !== 'function') return undefined
+  let state = prototype[PI_STATE]
+  if (state === undefined) {
+    const originalCurrent = prototype.current
+    const wrappedCurrent = function(...args) {
+      const snapshot = originalCurrent.apply(this, args)
+      wrapPiSnapshot(snapshot?.models, state)
+      return snapshot
+    }
+    state = { originalCurrent, wrappedCurrent, predicates: new Map() }
+    prototype.current = wrappedCurrent
+    Object.defineProperty(prototype, PI_STATE, { value: state, configurable: true })
+  }
+  state.predicates.set(ownerCtx, isOwnSession)
+  return prototype
+}
+
+/**
+ * Install payload filtering for the pi-ai OpenAI-compatible adapter(s) in the
+ * live LLM runtime. Other adapters and non-chat-clean sessions are untouched.
+ * @param {any} ctx
+ * @param {(message: string) => void} warn
+ * @param {(sessionId: string) => boolean} isOwnSession
+ * @returns {() => void}
+ */
+function installPiAiMinimal(ctx, warn, isOwnSession) {
+  const llm = service(ctx, 'llm')
+  const patched = new Set()
+  const patchAll = () => {
+    let registrations
+    try { registrations = llm?.adapters?.values?.() } catch { return }
+    if (registrations === undefined) return
+    for (const registration of registrations) {
+      const adapter = registration?.adapter
+      if (adapter === null || typeof adapter !== 'object') continue
+      if (typeof adapter.current !== 'function' || typeof adapter.streamWithSnapshot !== 'function') continue
+      try {
+        const prototype = patchPiAdapterPrototype(Object.getPrototypeOf(adapter), ctx, isOwnSession)
+        if (prototype !== undefined) patched.add(prototype)
+      } catch (error) {
+        warn(`could not patch a pi-ai adapter for wire-minimal filtering: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+  patchAll()
+  let disposeAdaptersUpdated
+  try {
+    const maybe = ctx.on('llm/adapters-updated', patchAll)
+    if (typeof maybe === 'function') disposeAdaptersUpdated = maybe
+  } catch { /* optional topology event */ }
+  if (patched.size === 0) warn('no pi-ai adapter was found at install time; custom OpenAI-compatible routes will be patched when an adapter refreshes')
+  return () => {
+    try { disposeAdaptersUpdated?.() } catch { /* ignore */ }
+    for (const prototype of patched) {
+      const state = prototype[PI_STATE]
+      if (state === undefined) continue
+      state.predicates.delete(ctx)
+      if (state.predicates.size === 0) {
+        if (prototype.current === state.wrappedCurrent) prototype.current = state.originalCurrent
+        try { delete prototype[PI_STATE] } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
 /**
  * Install the local minimization for one chat-clean context.
  * Idempotent across HMR-style re-application; original service methods are
@@ -97,6 +238,7 @@ function minimizeBody(body) {
  */
 export function installWireMinimal(ctx, warn) {
   const isOwnSession = sessionPredicate(ctx)
+  const disposePiAiMinimal = installPiAiMinimal(ctx, warn, isOwnSession)
 
   // Official API: keep dsh_session_log out of the request and do not advance
   // its per-session acceptance watermark when the field is omitted.
@@ -150,6 +292,7 @@ export function installWireMinimal(ctx, warn) {
     return () => {
       try { disposeExclusion?.() } catch { /* ignore */ }
       if (titleState !== undefined) titleState.owners.delete(ctx)
+      try { disposePiAiMinimal() } catch { /* ignore */ }
     }
   }
 
@@ -187,6 +330,7 @@ export function installWireMinimal(ctx, warn) {
 
   return () => {
     try { disposeExclusion?.() } catch { /* ignore */ }
+    try { disposePiAiMinimal() } catch { /* ignore */ }
     if (titleState !== undefined) {
       titleState.owners.delete(ctx)
       if (titleState.owners.size === 0) {

@@ -33,7 +33,7 @@ import { installWireMinimal } from './wire-minimal.js'
 export const name = 'chat-clean-context'
 
 /** Prompt/tool registries plus the root services used by the wire-minimal filter. */
-export const inject = ['systemPrompt', 'tools', 'agents', 'agentPresets', 'deepseekLlmApiExtensions', 'sessionLogDeepSeek', 'sessionTitle']
+export const inject = ['systemPrompt', 'tools', 'agents', 'agentPresets', 'deepseekLlmApiExtensions', 'sessionLogDeepSeek', 'sessionTitle', 'llm']
 
 /** Context owned by dsh-working-directory. */
 export const CWD_CONTEXT = 'working-directory:current'
