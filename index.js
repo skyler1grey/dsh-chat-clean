@@ -28,11 +28,12 @@
  */
 
 import { installCuaVisibilityFilter } from './cua-visibility.js'
+import { installWireMinimal } from './wire-minimal.js'
 
 export const name = 'chat-clean-context'
 
-/** The context and section registries live on systemPrompt; tools is filtered too. */
-export const inject = ['systemPrompt', 'tools']
+/** Prompt/tool registries plus the root services used by the wire-minimal filter. */
+export const inject = ['systemPrompt', 'tools', 'agents', 'agentPresets', 'deepseekLlmApiExtensions', 'sessionLogDeepSeek', 'sessionTitle']
 
 /** Context owned by dsh-working-directory. */
 export const CWD_CONTEXT = 'working-directory:current'
@@ -63,6 +64,11 @@ export function apply(ctx) {
 
   const disposeVisibilityFilter = installCuaVisibilityFilter(ctx, warn)
   ctx.effect(() => disposeVisibilityFilter, 'chat-clean.cua-visibility-filter')
+
+  // Wire-minimal filter: only visible chat text plus the minimum protocol
+  // envelope leaves the machine; no tools/thinking/system/title LLM/metadata.
+  const disposeWireMinimal = installWireMinimal(ctx, warn)
+  ctx.effect(() => disposeWireMinimal, 'chat-clean.wire-minimal')
 
   /** @type {WeakMap<object, () => void>} */
   const shadows = new WeakMap()

@@ -1,18 +1,22 @@
 {
   "name": "@skyler1grey/dsh-chat-clean",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "main": "index.js",
-  "description": "Chat（无提醒）：移除主对话的系统提示与运行时 reminder，并隐藏全局注入的 CUA 工具",
+  "description": "Chat（无提醒）：只发送可见聊天正文和最小协议字段；无 system、reminder、工具、思考配置、标题请求或上传元数据",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
   },
   "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "files": [
     "index.js",
     "cua-visibility.js",
+    "wire-minimal.js",
     "cordis.patch.yml",
     "README.md",
     "LICENSE",

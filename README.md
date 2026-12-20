@@ -1,102 +1,109 @@
 # Chat（无提醒）— @skyler1grey/dsh-chat-clean
 
-给 DSH 的 **Chat（轻量对话）** 做的干净版预设：主对话里不发送系统提示、不注入运行时 reminder、不向模型暴露工具。适合只想直接和模型对话的场景。
+给 DSH 的 `chat-clean` 预设：**出站请求只保留可见聊天正文和最小协议字段**。没有系统提示、运行时 reminder、工具 schema、思考配置、自动标题请求、会话日志或插件清单。
 
-## 它改了什么
+适合只想直接和模型聊天、不希望客户端附带任何额外上下文的场景。当前版本：`0.1.3`，在 DSH `0.3.0-rc.3` + `deepseek-account / deepseek-flash` 上实抓验证。
 
-Chat 模式本来就用 `complete: true` + `suppressRuntimeContext()` 清掉了大部分系统提示和可选上下文，但旧版还有三处泄漏：
+## 最终发出的请求
 
-1. **工作目录 reminder**：`@deepseek-ai/dsh-working-directory` 注册的 `working-directory:current` 带 `required: true`，普通清理拦不住，会在新会话开头注入：
+主对话（第 1 轮）的实际 HTTP body：
 
-   ```text
-   <system-reminder>
-   The following information describes your current session:
-
-   Current working directory: "C:\...".
-   </system-reminder>
-   ```
-
-2. **聊天语气提示**：桌面端新建会话时先按默认预设创建，再切换到所选预设。由于 `chat-mode` 的 tone 按 session id 播种，`promptMode: empty` 可能被先前的 `web-tone` 覆盖。
-
-3. **全局 `cua_run_code`（0.1.2 修复）**：DSH 的 computer-use 会对每个非 raw 预设注入 `cua_run_code`（Persistent PTC）。它不属于本预设自己的工具列表，预设的 `restrict` 清不掉。工具可见时，schema 会进入模型请求，而且 PTC 会继续插入 `This session has a fresh persistent PTC environment...` 的 `<system-reminder>`。
-
-### 三项对应处理
-
-| 泄漏 | 处理 |
-|---|---|
-| 工作目录 reminder | `index.js` 在同一 preset scope 注册同名空条目 `working-directory:current`，空文本在渲染时被过滤 |
-| 聊天语气提示 | `index.js` 在 agent scope 注册同名空 `complete` section `chat-mode:prompt`，无论会话最初由哪个预设创建都渲染为空 |
-| 全局 `cua_run_code` | `cua-visibility.js` 只对 `chat-clean` 隐藏该工具，PTC 的可见性检查随之失败，提醒也不再生成 |
-
-`cua-visibility.js` 包装 `ToolsService.getAll()` / `get()`，仅当 `agentPresets.composedPreset(agent.ctx) === 'chat-clean'` 时过滤 `cua_run_code`。它由 `index.js` 在 preset scope 安装，并通过 `ctx.effect()` 管理生命周期。其它预设以及本预设的其它普通工具/提示逻辑不受影响。
-
-### 为什么还要遮蔽 `chat-mode:prompt`
-
-`dsh-plugin-chat-mode` 的会话状态（tone）按 **session id** 存在模块级 `SESSION_STATES` 里，第一次访问时用当时的 `promptMode` 播种，而 `stripTools` 在 agent 创建时就会访问它。桌面端“先建会话再切预设”的流程会让 `stateOf` 先按 `chat` 的 `web-tone` 播种，随后再设 `promptMode: empty` 也覆盖不掉。
-
-所以 `index.js` 在 **agent scope** 里注册同名空 `complete` section。副作用：本预设里 `/tone` 不会改变提示词。
-
-## 预设内容
-
-| 项 | 值 |
-|---|---|
-| 预设 id | `chat-clean` |
-| 显示名 | Chat（无提醒） |
-| 顺序 | 5（Chat 4 之后、聊天模式 6 之前） |
-| 插件树 | `dsh-plugin-chat-mode` + 隔离的 deepseek-official web runtime + compaction-basic + 本包的 `chat-clean-context` |
-
-`chat-mode` 子行的配置与 Chat（轻量对话）有两处不同：
-
-| 选项 | Chat | Chat（无提醒） | 效果 |
-|---|---|---|---|
-| `promptMode` | `web-tone` | `empty` | 主对话请求不发送语气提示 |
-| `temperature` | `1` | `null` | 永不发送 `temperature` |
-
-其余一致：`defaultThinking: off`（思考关闭）、同一份 `~/.dsh/chat-mode.json`。
-
-## 验证
-
-新建对话 → 预设选「Chat（无提醒）」→ 发消息。用全新会话验证，旧的已污染历史不会被回溯改写。
-
-- 会话日志里没有 `source.kind === 'runtime-context'` 的 `user/message`，没有 `cua_run_code`，也没有 PTC reminder 或 `[System instruction]`。
-- `request/header` 里 `tools` 为空、`reasoningEffort: off`。
-- **实际 HTTP 请求体**：模型 `messages` 只有 user / assistant 正文；`tools` 是空数组 `[]`，没有 `system`、`temperature`，`thinking` 为 `disabled`。空 `system/message` 节点可能仍在本地事件日志里，但不会被序列化进 `messages`。
-- 第一轮结束前 DSH 还会单独发一次**自动标题生成**请求：它有自己的标题 `system` 指令和封装后的首条用户消息，不会混入主对话的 `messages`。
-- 走 DeepSeek 官方路由时，HTTP 顶层还可能携带 DSH 的非模型字段（例如 `dsh_session_log`、`dsh_plugin_packages`）；它们不进入 `messages`，但确实会增加请求内容。想完全关闭这些元数据，可在 profile 中禁用对应插件。“无提醒”指模型主对话里没有提醒，不等于没有任何其他外发。
-
-## 与 Chat（轻量对话）的已知差异
-
-- 输入框上方的「深度思考 / 联网」按钮不会出现：`dsh-plugin-chat-mode` 的客户端半只在 `agentPreset === 'chat'` 时渲染。`/web on`、`/tone`、`/temp` 这些命令仍然可用。
-- 会话中途切到这个预设时，可能会收到一次「当前运行时上下文已清空」的提示（`CLEARED`），因为上一个预设留下过快照；全新会话不会。
-- `cua_run_code` 以及其它预设可能用到的 computer-use 不会被注入本预设；其它预设照常可用。
-
-## 安装（一条命令）
-
-```sh
-dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.2/skyler1grey-dsh-chat-clean-0.1.2.tgz
+```json
+{"model":"deepseek-flash","stream":true,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}
 ```
 
-装完重启 DSH，新建对话时预设里选「Chat（无提醒）」。不需要另外安装任何东西：`dsh-plugin-chat-mode` v0.4.1 的源码（MIT）已经内置在 `vendor/chat-mode/`，见那里的 `SOURCE.json`。
+主对话（第 2 轮）只回传可见历史：
 
-前提：
-
-- DSH `>=0.2.2-rc.1 <0.4.0`（0.2.2 起，含 0.3.x；需要 preset roster、`systemPrompt.section/context`、`agent/inbox/claimed`）；
-- 能访问 GitHub 的 Release 直链；
-- `dsh headless` 不组合预设，用不了。
-
-## 卸载
-
-左侧栏的「插件」面板里停用 `@skyler1grey/dsh-chat-clean`（DSH 0.3 起插件管理在侧栏面板，不在设置里），或在 profile 目录执行：
-
-```sh
-dsh plugin --profile desktop remove @skyler1grey/dsh-chat-clean
+```json
+{"model":"deepseek-flash","stream":true,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":[{"type":"text","text":"Hello! How can I help you today?"}]},{"role":"user","content":[{"type":"text","text":"thanks, reply only DONE"}]}]}
 ```
 
-## 开发与发布
+顶层只有 `model`、`stream`、`messages`。已从请求中删除：
 
-打包前先检查 JavaScript 语法：`node --check index.js && node --check cua-visibility.js`。发布包由 `pnpm pack` 生成；推 `v*` tag 会触发 `.github/workflows/release.yml` 自动打包并挂到 GitHub Release。
+- `system`（主对话和标题等辅助调用都没有）；
+- 工作目录、PTC 环境等 `<system-reminder>`；
+- `tools`（包括 computer-use 全局注入的 `cua_run_code`）；
+- `thinking`、`output_config`、`temperature` 等采样/思考控制；
+- `max_tokens`（实测 DeepSeek Messages 端点接受省略，两轮均 HTTP 200）；
+- `dsh_session_log` 与 `dsh_plugin_packages` 这两个默认上传的非模型字段；
+- chat-clean 会话的自动标题 LLM 请求（界面保留本地 fallback 标题，不联网）。
+
+## 它做了什么
+
+普通 `chat-mode` 已经用 `complete: true` + `suppressRuntimeContext()` 去掉了大部分提示，但旧版在 DSH 0.3 上仍有几处残留：
+
+1. 工作目录和 PTC reminder 会追加到首条 user 消息。
+2. 默认 `reasoningEffort: low` 下，请求带着 `thinking: enabled` 和 `output_config`。
+3. `cua_run_code` 是 computer-use 的直接注入，不归预设工具树管；`tools.restrict()` 清不掉。
+4. 每次官方 DeepSeek 请求还附带 `dsh_session_log`、`dsh_plugin_packages`；首轮之后还会多发一笔自动标题请求。
+5. 请求仍会序列化 `max_tokens`。
+
+当前实现分两层，全部只在 `agentPresets.composedPreset(agent.ctx) === 'chat-clean'` 时生效：
+
+| 模块 | 作用 |
+|---|---|
+| `cordis.patch.yml` + `vendor/chat-mode/` | 声明 `chat-clean` 预设（id `chat-clean`，显示名 Chat（无提醒）），使用空的 system prompt、无工具行、隔离 web runtime、compaction |
+| `index.js` → `cua-visibility.js` | 隐藏 chat-clean 的全局 `cua_run_code`，从源头阻止 PTC reminder |
+| `index.js` → `wire-minimal.js` | 包装 DeepSeek 请求扩展，把最终 body 白名单收敛到 `model, stream, messages`；剥离 assistant 历史里的隐藏 thinking 块；拒绝会话日志、插件清单上传；屏蔽 chat-clean 的标题 LLM 调用 |
+
+### 实抓验证结果（2026-12-20，DSH 0.3.0-rc.3）
+
+| 请求 | 实际 body | 顶层键 | 响应 |
+|---|---:|---|---|
+| 第 1 轮 `hello` | 112 字节 | `model, stream, messages` | HTTP 200，`Hello! How can I help you today?` |
+| 第 2 轮 `thanks, reply only DONE` | 280 字节 | `model, stream, messages` | HTTP 200，`DONE` |
+
+两轮期间抓到的 `/anthropic/v1/messages` 请求恰好两笔；没有标题请求。旧版本（Chat 轻量对话）首轮是 29,849 字节。
+
+### 一个协议事实：省略 `thinking` 后服务端默认开启思考
+
+本补丁不发任何 `thinking` 字段，也不强制本地显示“Off”。实际测试中 DeepSeek 服务端在缺少 `thinking` 键时**默认开启思考**，响应里会带隐藏 `thinking` 块并计入 thinking tokens（上面两轮分别是 23、10）。
+
+- 客户端不会把服务端返回的隐藏 thinking / signature 回传：`wire-minimal.js` 在后续请求的 assistant 历史里把它们剥掉，只留下可见正文。
+- 因此客户端“发出去的内容”确实只剩聊天正文和最小协议信封；但无法在**不发送任何控制字段**的前提下要求服务端关闭思考。若必须保证服务端不思考，需要允许发送 `"thinking":{"type":"disabled"}`（或其他路由/模型），这与“其它什么都不要”冲突。
+- `max_tokens` 的省略在本次 DeepSeek 官方 Messages 端点返回 200，但这是服务端当前行为，不是所有兼容端点的保证；其它 provider 可能仍要求该字段。
+
+## 与 Chat（轻量对话）的差异
+
+- 没有「深度思考 / 联网」输入框开关；`/tone`、`/temp`、`/web on` 等继承的斜杠命令即使存在也不会改变出站 body：prompt 为空、tools 被删、思考/温度字段被删。`/web on` 在该预设下不可用（这是只保留聊天正文的直接结果）。
+- 无自动模型标题，只有本地 fallback。
+- 对于从其它预设中途切进 chat-clean 的旧会话，历史里若已有 reminder/工具内容不在旧记录中回溯删除；但后续请求 body 的顶层字段会被白名单删除，assistant 隐藏 thinking 也会被剥离。建议用新会话获取最干净历史。
+- 改动只影响 `chat-clean`。Standard、PTC、极简、创造等预设以及其它会话完全不受影响。
+
+## 安装
+
+```sh
+dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.3/skyler1grey-dsh-chat-clean-0.1.3.tgz
+```
+
+也可以在桌面插件面板里安装该 release 直链。安装/升级后需**完全退出并重开 DSH NEXT**（插件 host 部分不会热重载）。在模式选择器选「Chat（无提醒）」。
+
+本包自带 `vendor/chat-mode/`（`dsh-plugin-chat-mode@0.4.1` 源码，MIT，见 `SOURCE.json`）；**不需要另外安装 `dsh-plugin-chat-mode`**。如果以前装过原始 Chat（轻量对话）插件，可以在插件管理器里移除它。
+
+前提：DSH `0.3.0-rc.3`（其它 0.3.x 可能改动内部服务形状，需重新验证）；能访问 GitHub Release；`dsh headless` 不组合预设，用不了。
+
+## 开发与验证
+
+```sh
+node --check index.js
+node --check wire-minimal.js
+node --test test/*.test.mjs
+```
+
+`test/wire-minimal.test.mjs` 覆盖：只保留 `model/stream/messages`、删除 `max_tokens/tools/thinking/output_config/system`、剥离 assistant 隐藏 thinking 块、删除空 assistant 消息、跳过 chat-clean 自动/手动标题 provider、过滤日志与包清单字段、其它预设不受影响、dispose 恢复原服务方法。
+
+发布由 tag 触发：推 `v*` tag 后 `.github/workflows/release.yml` 用 `pnpm pack` 打包并上传到 GitHub Release 资产。
 
 ## 更新记录
+
+### 0.1.3 — 只发送聊天正文（wire-minimal）
+
+- 新增 `wire-minimal.js`：对 chat-clean 的最终请求做白名单，只保留 `model, stream, messages`；移除 `max_tokens`、`tools`、`thinking`、`output_config`、`temperature`、`system` 等所有其它 body 字段。
+- 从后续 assistant 历史中剥离隐藏 `thinking` / `redacted_thinking` 块和 signature，只回传可见正文。
+- 对 chat-clean 会话停止上传 `dsh_session_log`（官方 `registerExclusion` + 不确认被删字段）和 `dsh_plugin_packages`（从扩展字段过滤）。
+- 对 chat-clean 会话屏蔽自动标题 LLM 请求（`sessionTitle.startPending` / `refresh`），保留本地 fallback 标题。
+- 实测确认 DeepSeek Messages 端点接受省略 `max_tokens`（HTTP 200）。省略 `thinking` 时服务端默认开启思考，这是服务端行为；客户端不回传隐藏 thinking。
+- 新增单元测试与实抓验证说明。
 
 ### 0.1.2 — 真正隐藏 CUA 工具与 PTC reminder
 
@@ -107,3 +114,7 @@ dsh plugin --profile desktop remove @skyler1grey/dsh-chat-clean
 只改了 `engines.dsh`：原来写死 `>=0.2.2-rc.1 <0.3.0-0`，DSH 升到 `0.3.0-rc.1` 后会被判为不兼容而拒绝加载；现在额外接受 `>=0.3.0-rc.1 <0.4.0-0`，0.2.x 仍然支持。插件代码没有改动。
 
 兼容性核对（对照安装包 `@deepseek-ai/dsh` 0.3.0-rc.1）：本包与内置的 `dsh-plugin-chat-mode` v0.4.1 用到的 `systemPrompt.context/section/getContextOrder`、`ctx.commands`、`ctx.tools`、`ctx.web`，以及 `agent/created`、`agent/disposed`、`agent/inbox/claimed`、`agent/pre-step`、`agent/request`、`llm/stream`、`agent-preset/selected` 这些事件在 0.3.0-rc.1 里都仍然存在（`agent/request` 由 `dsh-agent-loop` 分发、`dsh-timeline` 监听），预设 patch 的 `insert` / `cordis:group` / `isolate` 写法也照旧。
+
+### 0.1.0
+
+首个版本：`chat-clean` 预设，移除 system prompt 与运行时上下文，并修复桌面先建会话再切预设时 `web-tone` 残留的问题。

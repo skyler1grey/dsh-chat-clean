@@ -1,17 +1,19 @@
-# Chat（无提醒）— the shipped Chat（轻量对话）preset with its prompt, working-directory
-# reminder, and globally injected computer-use program removed from the main request.
+# Chat（无提醒）— a minimal conversation preset. The prompt, reminders, tools,
+# thinking settings, automatic title call, and upload metadata are all kept out
+# of the outbound DeepSeek request by the preset plus chat-clean-context.
 #
 # The preset-scoped plugin shadows the prompt and working-directory sections and
 # hides `cua_run_code` for this preset only, which also prevents the PTC reminder.
 # The rest of the tree is the `chat` preset's own: no tool rows, the isolated
-# deepseek-official web runtime, compaction, and thinking disabled.
+# deepseek-official web runtime, and compaction. wire-minimal.js enforces the
+# final wire shape (model, stream, messages only) for chat-clean sessions.
 - insert:
     - id: preset-chat-clean
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: chat-clean
         name: Chat（无提醒）
-        description: 与 Chat（轻量对话）相同，但不注入任何 <system-reminder> 运行时上下文。
+        description: 只发送可见聊天正文和最小协议字段；无系统提示、reminder、工具、思考配置、自动标题请求或上传元数据。
         order: 5
         plugins:
           - id: chat-mode
@@ -21,7 +23,8 @@
               # the request carries no `system` field (and older system nodes
               # are cleared).
               promptMode: empty
-              # Never send a temperature; thinking stays off via defaultThinking.
+              # The persona is empty and the wire filter removes all sampling and
+              # reasoning controls. These row defaults remain for compatibility.
               temperature: null
               defaultThinking: off
               webSearchProvider: deepseek-official
