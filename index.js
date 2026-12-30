@@ -1,16 +1,11 @@
 /**
  * Make Chat（无提醒）actually empty.
  *
- * Two prompt contributions are removed here, for two different reasons:
+ * The vendored chat-mode 0.7.11 already registers its own complete prompt
+ * section and shadows `working-directory:current` in the preset scope. The
+ * remaining leak is the per-session tone state:
  *
- * 1. `working-directory:current` — `@deepseek-ai/dsh-working-directory`
- *    registers it with `required: true`, so it survives `complete: true`,
- *    `includeRuntimeContext: false` and `suppressRuntimeContext()`. It arrives
- *    as a user-role `<system-reminder>` snapshot before the first message. A
- *    preset-scoped same-named entry shadows it, and the loop drops contexts
- *    whose rendered text is empty, so the frame disappears with it.
- *
- * 2. `chat-mode:prompt` — `dsh-plugin-chat-mode` seeds its per-session tone from
+ * `chat-mode:prompt` — `dsh-plugin-chat-mode` seeds its per-session tone from
  *    whichever preset first touched the session (`stateOf` is keyed by session
  *    id, and `stripTools` seeds it on agent creation). The desktop UI creates a
  *    session under the default preset and then switches, so a session that
@@ -20,9 +15,11 @@
  *    (agent contributions shadow same-named outer ones), which yields an empty
  *    prompt regardless of how the session was created.
  *
- * A third leak is global: computer-use injects `cua_run_code` (and PTC then
- * emits a fresh-environment reminder) into every non-raw preset. The local
- * `cua-visibility.js` filter hides that tool from chat-clean only.
+ * Another leak is global: computer-use injects `cua_run_code` (and PTC then
+ * emits a fresh-environment reminder) into every non-raw preset. DSH 0.4 can
+ * register that tool directly on an Agent, outside the inherited tool layer
+ * that the vendored chat-mode 0.7.11 restricts. The local `cua-visibility.js`
+ * filter remains the chat-clean-only backstop for that case.
  *
  * @module @skyler1grey/dsh-chat-clean
  */
@@ -35,9 +32,6 @@ export const name = 'chat-clean-context'
 /** Prompt/tool registries plus the root services used by the wire-minimal filter. */
 export const inject = ['systemPrompt', 'tools', 'agents', 'agentPresets', 'deepseekLlmApiExtensions', 'sessionLogDeepSeek', 'sessionTitle', 'llm']
 
-/** Context owned by dsh-working-directory. */
-export const CWD_CONTEXT = 'working-directory:current'
-
 /** Complete section owned by dsh-plugin-chat-mode. */
 export const PROMPT_SECTION = 'chat-mode:prompt'
 
@@ -45,15 +39,6 @@ export const PROMPT_SECTION = 'chat-mode:prompt'
  * @param {any} ctx Preset-scoped Cordis context.
  */
 export function apply(ctx) {
-  ctx.systemPrompt.context({
-    name: CWD_CONTEXT,
-    // Same placement as the global row; the name is what shadows it.
-    order: ctx.systemPrompt.getContextOrder?.('WORKING_DIRECTORY') ?? 0,
-    required: true,
-    interpolate: false,
-    text: () => '',
-  })
-
   const warn = (message) => {
     try {
       ctx.logger?.warn?.(`chat-clean: ${message}`)

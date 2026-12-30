@@ -2,7 +2,7 @@
 
 给 DSH 的 `chat-clean` 预设：**出站请求只保留可见聊天正文和最小协议字段**。没有系统提示、运行时 reminder、工具 schema、思考配置、自动标题请求、会话日志或插件清单。
 
-适合只想直接和模型聊天、不希望客户端附带任何额外上下文的场景。当前版本：`0.1.4`，在 DSH `0.3.0-rc.3` 的 `deepseek-account / deepseek-flash` 和自定义 `new-api / gpt-6`（显示名 `deepseek-6`，`openai-completions`）两条路由上都实抓验证。
+适合只想直接和模型聊天、不希望客户端附带任何额外上下文的场景。当前版本：`0.1.5`，适配 DSH `0.4.0-rc.1`；在 0.4.0-rc.1 上通过实际加载和单元测试验证。下面记录的实抓样本采集自 0.3.0-rc.3，用来展示线格式；0.4 的兼容性核对见「更新记录」。
 
 ## 最终发出的请求
 
@@ -99,17 +99,24 @@
 - 对于从其它预设中途切进 chat-clean 的旧会话，历史里若已有 reminder/工具内容不在旧记录中回溯删除；但后续请求 body 的顶层字段会被白名单删除，assistant 隐藏 thinking 也会被剥离。建议用新会话获取最干净历史。
 - 改动只影响 `chat-clean`。Standard、PTC、极简、创造等预设以及其它会话完全不受影响。
 
+## 兼容性与版本
+
+- 当前版本 `0.1.5` 面向 DSH `0.4.0-rc.1` 及 0.4.x（`engines.dsh` 为 `^0.4.0-rc.1`）。0.3 及更早版本不在本版本的兼容声明内，请使用 `0.1.4`。
+- **没有上游运行时依赖。** `vendor/chat-mode/` 是 `dsh-plugin-chat-mode@0.7.11` 的完整运行时代码快照（7 个 JS 文件、LICENSE、NOTICE 与 `SOURCE.json`），随本包直接发布；`cordis.patch.yml` 用相对路径加载它。上游后续版本不会自动进入本包，只有本仓库决定同步时才需要更新这份快照并重新验证。
+- **本地补丁只有一个。** 快照中的 `CHAT_PRESET_ID` 从上游的 `chat-mode` 改为 `chat-clean`，使它和本包实际的 preset id 一致；这样切换预设时才能按「chat-clean」保留或释放工具 mask 与附件状态。补丁位置和原因记录在 `vendor/chat-mode/SOURCE.json`。
+- 0.4 的逐项 API 核对见下文 `0.1.5`。这个插件有意依赖少量 DSH 内部挂钩（`deepseekLlmApiExtensions.prepare()`、`SessionTitleService.startPending/refresh`、`PiAiAdapter.current` 等），它们不是稳定 API；以后升级 DSH 时应先读安装包内的 `docs/upgrade-guide/README.md`，再对照这些挂钩重新验证。代码中的相关注释说明了每个挂钩为什么在 0.4 仍然成立。
+
 ## 安装
 
 ```sh
-dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.4/skyler1grey-dsh-chat-clean-0.1.4.tgz
+dsh plugin --profile desktop add https://github.com/skyler1grey/dsh-chat-clean/releases/download/v0.1.5/skyler1grey-dsh-chat-clean-0.1.5.tgz
 ```
 
 也可以在桌面插件面板里安装该 release 直链。安装/升级后需**完全退出并重开 DSH NEXT**（插件 host 部分不会热重载）。在模式选择器选「Chat（无提醒）」。
 
-本包自带 `vendor/chat-mode/`（`dsh-plugin-chat-mode@0.4.1` 源码，MIT，见 `SOURCE.json`）；**不需要另外安装 `dsh-plugin-chat-mode`**。如果以前装过原始 Chat（轻量对话）插件，可以在插件管理器里移除它。
+本包自带 `vendor/chat-mode/`（`dsh-plugin-chat-mode@0.7.11` 源码快照，MIT，见 `SOURCE.json`）；**不需要另外安装 `dsh-plugin-chat-mode`**，`package.json` 也没有它的运行时依赖。上游后续更新不会自动进入本包，只有本仓库主动同步这份快照时才会变化。如果以前装过原始 Chat（轻量对话）插件，可以在插件管理器里移除它。
 
-前提：DSH `0.3.0-rc.3`（其它 0.3.x 可能改动内部服务形状，需重新验证）；能访问 GitHub Release；`dsh headless` 不组合预设，用不了。
+前提：DSH `0.4.0-rc.1`（本版本只声明并验证 0.4 系列；仍在使用 0.3 的机器请装 `0.1.4`）；能访问 GitHub Release；`dsh headless` 不组合预设，用不了。
 
 ## 开发与验证
 
@@ -124,6 +131,16 @@ node --test test/*.test.mjs
 发布由 tag 触发：推 `v*` tag 后 `.github/workflows/release.yml` 用 `pnpm pack` 打包并上传到 GitHub Release 资产。
 
 ## 更新记录
+
+### 0.1.5 — DSH 0.4 兼容
+
+- `engines.dsh` 改为 `^0.4.0-rc.1`，0.4.0-rc.1 及之后的 0.4.x 不再被版本校验拒绝；0.3 请继续使用 `0.1.4`。
+- 内置的 `vendor/chat-mode/` 从 `dsh-plugin-chat-mode@0.4.1` 升级为 `0.7.11` 的完整运行时源码快照；没有新增 npm 依赖，`cordis.patch.yml` 仍直接加载本地 `vendor/chat-mode/index.js`。0.7.11 带来了 0.4 需要的 `tools.setRoot()` 工具白名单（CUA 会把 `cua_run_code` 直接注册到 Agent，普通 inherited restriction 看不到它），以及更完整的 `agent/pre-step` 过期断言和工作目录 shadow。
+- 本地补丁：`vendor/chat-mode/index.js` 的 `CHAT_PRESET_ID` 从上游的 `chat-mode` 改为 `chat-clean`，这样切到本预设或离开本预设时，工具 mask、附件状态和会话状态会按「chat-clean」这个实际预设 id 保留/释放。
+- `index.js` 删除了自己重复注册的 `working-directory:current` context——0.7.11 已在预设作用域内用空文本 shadow 了它；本插件继续在 Agent 作用域注册空的 `chat-mode:prompt` complete section，解决桌面端先在默认预设建会话再切换时残留 `web-tone` 的问题。
+- 注释说明了三处 0.4 关键约定：`deepseekLlmApiExtensions.prepare()` 的类型把 request body 标成 readonly，但内置 DeepSeek adapter 在构造 HTTP payload 前仍把新序列化、可扩展的请求对象传进来，所以这里只重写这个请求局部对象；标题改由 `auxiliary-model` 调度，但自动和手动刷新仍走 `SessionTitleService.startPending/refresh`；`cua_run_code` 在 0.4 可直接注册到 Agent，`cua-visibility.js` 继续作为 chat-clean 专属的可见性兜底。
+- 验证：`node --check` 覆盖本包和全部 vendor 文件；`node --test test/*.test.mjs` 通过；在 DSH `0.4.0-rc.1` 桌面 profile 中安装本版本后确认 bundle/plugin 为 active，并确认 `chat-clean` 预设已注册。
+- 兼容性核对（对照安装包 `@deepseek-ai/dsh@0.4.0-rc.1`）：本包和 chat-mode 0.7.11 使用的 `systemPrompt.context/section/getContextOrder`、`ctx.tools`（含 `setRoot`）、`ctx.commands`、`ctx.web`、`ctx.llm`，以及 `agent/created`、`agent/disposed`、`agent/inbox/claimed`、`agent/pre-step`、`agent/request`、`session/disposed`、`agent-preset/selected`、`session/event` 均仍存在；`deepseekLlmApiExtensions` 仍导出 `fields/accept`；`PiAiAdapter.prototype.current`、`streamWithSnapshot` 与 `llm.adapters` 的注册形状未变。0.4 新增的 `agent/request-finish` 是另一条事件（它替代的是旧 `agent/request-error`），本包没有用到。
 
 ### 0.1.4 — 自定义 OpenAI-compatible 路由也只剩聊天正文
 

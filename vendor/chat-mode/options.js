@@ -10,7 +10,12 @@
  * @module dsh-plugin-chat-mode/options
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { isUtf8 } from 'node:buffer'
+import { randomUUID } from 'node:crypto'
+import {
+  accessSync, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync,
+  readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -20,6 +25,7 @@ import { dirname, join, resolve } from 'node:path'
  * @typedef {object} ChatOptions
  * @property {'web-tone' | 'empty' | 'concise' | 'creative' | 'custom'} promptMode
  * @property {string} customPrompt
+ * @property {boolean} includeDate
  * @property {number | null} temperature
  * @property {'off' | 'follow-ui'} defaultThinking
  * @property {'deepseek-official' | 'inherit'} webSearchProvider
@@ -54,6 +60,14 @@ export const DEFAULTS = Object.freeze({
   promptMode: 'web-tone',
   /** System prompt used when `promptMode` is `custom`. */
   customPrompt: '',
+  /**
+   * Prefix the tone prompt with the local date (`今天是2026-12-10。`).
+   *
+   * Day granularity is deliberate: it fixes "today" for the model without
+   * invalidating the provider prefix cache on every hour. `empty` and `custom`
+   * tones never receive the prefix.
+   */
+  includeDate: true,
   /**
    * Temperature for non-thinking requests. `null` means "never send one".
    * 1.0 matches the DeepSeek web app's unfussy default for chat.
@@ -108,26 +122,31 @@ export function configFilePath(env = process.env) {
  * @returns {Record<string, unknown>}
  */
 export function readConfigFile(file, warn) {
-  let text
   try {
-    text = readFileSync(file, 'utf8')
+    return readOverrides(file)
   } catch (error) {
-    const code = /** @type {{ code?: string }} */ (error).code
+    const { code, message } = /** @type {NodeJS.ErrnoException} */ (error)
     if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      warn(`ignoring ${file}: ${(/** @type {Error} */ (error)).message}`)
+      warn(`ignoring ${file}: ${message}`)
     }
     return {}
   }
+}
+
+/** @param {string} file @returns {Record<string, unknown>} */
+function readOverrides(file) {
+  if (!statSync(file).isFile()) throw new Error('expected a regular file')
+  const bytes = readFileSync(file)
+  if (!isUtf8(bytes)) throw new SyntaxError('not valid UTF-8')
+  const text = bytes.toString('utf8').replace(/^\uFEFF/, '')
   let parsed
   try {
     parsed = JSON.parse(text)
   } catch {
-    warn(`ignoring ${file}: not valid JSON`)
-    return {}
+    throw new SyntaxError('not valid JSON')
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    warn(`ignoring ${file}: expected a JSON object`)
-    return {}
+    throw new SyntaxError('expected a JSON object')
   }
   return parsed
 }
@@ -143,10 +162,32 @@ export function readConfigFile(file, warn) {
  */
 export function saveConfigFile(file, patch, warn) {
   try {
-    const existing = readConfigFile(file, warn)
-    const merged = { ...existing, ...patch }
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, `${JSON.stringify(merged, null, 2)}\n`, 'utf8')
+    // Resolve a user-managed symlink rather than replacing it on rename.
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    const target = stat?.isSymbolicLink() ? realpathSync(file) : file
+    let existing = {}
+    if (stat) {
+      accessSync(target, constants.W_OK)
+      try {
+        existing = readOverrides(target)
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+        const backup = `${target}.${randomUUID()}.bak`
+        copyFileSync(target, backup, constants.COPYFILE_EXCL)
+        warn(`${file}: ${error.message}; original saved as ${backup}`)
+      }
+    }
+    const text = JSON.stringify({ ...existing, ...patch }, null, 2) + '\n'
+    const tmp = `${target}.${randomUUID()}.tmp`
+    const fd = openSync(tmp, 'wx', 0o600)
+    try {
+      try { writeFileSync(fd, text) } finally { closeSync(fd) }
+      renameSync(tmp, target)
+    } catch (error) {
+      try { unlinkSync(tmp) } catch { /* Preserve the original failure. */ }
+      throw error
+    }
     return true
   } catch (error) {
     warn(`could not write ${file}: ${error instanceof Error ? error.message : String(error)}`)
@@ -169,7 +210,7 @@ function pick(source, warn, label) {
   for (const key of Object.keys(source)) {
     if (!known.has(key)) warn(`${label}: unknown option "${key}" ignored`)
   }
-  const { promptMode, customPrompt, temperature, defaultThinking, webSearch, webSearchProvider, creativeTemperature, savingsBaseline, traceFile } = source
+  const { promptMode, customPrompt, includeDate, temperature, defaultThinking, webSearch, webSearchProvider, creativeTemperature, savingsBaseline, traceFile } = source
 
   if (promptMode !== undefined) {
     if (typeof promptMode === 'string' && PROMPT_MODES.includes(promptMode)) {
@@ -179,6 +220,10 @@ function pick(source, warn, label) {
   if (customPrompt !== undefined) {
     if (typeof customPrompt === 'string') picked.customPrompt = customPrompt
     else warn(`${label}: customPrompt must be a string`)
+  }
+  if (includeDate !== undefined) {
+    if (typeof includeDate === 'boolean') picked.includeDate = includeDate
+    else warn(`${label}: includeDate must be true or false`)
   }
   if (temperature !== undefined) {
     if (temperature === null) picked.temperature = null
@@ -202,7 +247,8 @@ function pick(source, warn, label) {
     } else {
       warn(`${label}: webSearchProvider must be "deepseek-official" or "inherit"`)
     }
-  }  if (creativeTemperature !== undefined) {
+  }
+  if (creativeTemperature !== undefined) {
     if (typeof creativeTemperature === 'number' && Number.isFinite(creativeTemperature)) {
       picked.creativeTemperature = clampTemperature(creativeTemperature, warn, `${label}: creativeTemperature`)
     } else warn(`${label}: creativeTemperature must be a number`)
@@ -214,8 +260,9 @@ function pick(source, warn, label) {
   }
   if (traceFile !== undefined) {
     if (traceFile === null) picked.traceFile = null
-    else if (typeof traceFile === 'string' && traceFile.trim().length > 0) picked.traceFile = traceFile
-    else warn(`${label}: traceFile must be null or a non-empty path`)
+    else if (typeof traceFile === 'string' && traceFile.trim().length > 0) {
+      picked.traceFile = /^~[/\\]/.test(traceFile) ? join(homedir(), traceFile.slice(2)) : traceFile
+    } else warn(`${label}: traceFile must be null or a non-empty path`)
   }
   return picked
 }
@@ -253,22 +300,70 @@ export function loadOptions(config, options = {}) {
 }
 
 /**
- * Decide whether this request may carry the configured temperature.
+ * Read a model entry's "can think" capability, whatever shape the harness
+ * exposes it in. `undefined` means "not stated", which callers must treat as
+ * unknown rather than as "no".
+ *
+ * @param {unknown} model The value returned by `agent.model.current()`.
+ * @returns {boolean | undefined}
+ */
+export function thinkingSupportOf(model) {
+  if (typeof model !== 'object' || model === null) return undefined
+  const record = /** @type {Record<string, unknown>} */ (model)
+  for (const key of ['supportsThinking', 'supportsReasoning']) {
+    const value = record[key]
+    if (typeof value === 'boolean') return value
+  }
+  const capabilities = record.capabilities
+  if (typeof capabilities === 'object' && capabilities !== null) {
+    const caps = /** @type {Record<string, unknown>} */ (capabilities)
+    for (const key of ['thinking', 'reasoning']) {
+      const value = caps[key]
+      if (typeof value === 'boolean') return value
+    }
+  }
+  if (Array.isArray(record.reasoningEfforts)) return record.reasoningEfforts.length > 0
+  const nested = typeof capabilities === 'object' && capabilities !== null
+    ? /** @type {Record<string, unknown>} */ (capabilities).reasoningEfforts
+    : undefined
+  if (Array.isArray(nested)) return nested.length > 0
+  return undefined
+}
+
+/**
+ * Decide whether this request may carry a temperature.
  *
  * The DeepSeek adapter maps a reasoning effort of `off` to `thinking: disabled`
  * and every other effort to `thinking: enabled`; a missing effort means the
  * adapter default (thinking on). Temperature is only meaningful while thinking
  * is disabled, so an enabled/unknown thinking state must not receive one.
  *
- * @param {string | undefined} effectiveEffort
+ * `undefined`/`auto` is the adapter default, which for DeepSeek is thinking on.
+ * Only when the model *states* it cannot think (`supportsThinking === false`)
+ * may a default temperature be attached — e.g. a third-party chat model that
+ * exposes no reasoning levels at all. An unknown capability keeps the strict
+ * rule so a reasoning model never receives a conflicting temperature.
+ *
+ * @param {string | null | undefined} effectiveEffort
  * @param {number | null} configuredTemperature
  * @param {number | undefined} currentTemperature A value the caller already set.
+ * @param {boolean | undefined} [supportsThinking] `false` when the model states
+ *   it has no thinking mode; `undefined` when the harness does not say.
  * @returns {boolean}
  */
-export function shouldSendTemperature(effectiveEffort, configuredTemperature, currentTemperature) {
+export function shouldSendTemperature(
+  effectiveEffort,
+  configuredTemperature,
+  currentTemperature,
+  supportsThinking,
+) {
   if (configuredTemperature === null || configuredTemperature === undefined) return false
   if (currentTemperature !== undefined) return false
-  return effectiveEffort === 'off'
+  if (effectiveEffort === 'off') return true
+  if (effectiveEffort === undefined || effectiveEffort === null || effectiveEffort === 'auto') {
+    return supportsThinking === false
+  }
+  return false
 }
 
 /**

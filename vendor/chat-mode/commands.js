@@ -9,7 +9,7 @@
  * @module dsh-plugin-chat-mode/commands
  */
 
-import { clampTemperature, PROMPT_MODES, saveConfigFile, TEMPERATURE_MAX, TEMPERATURE_MIN } from './options.js'
+import { clampTemperature, isDeepSeekProvider, PROMPT_MODES, saveConfigFile, TEMPERATURE_MAX, TEMPERATURE_MIN } from './options.js'
 import { promptForTone, TONES } from './prompts.js'
 import { INSTANCE_ID, resolveTemperature, savingsOf, usageOf } from './session.js'
 
@@ -59,17 +59,30 @@ export const HELP_TEXT = [
 export function statusText(state, options, thinking) {
   const temperature = resolveTemperature(state, options)
   const temperatureText = temperature === null ? 'off' : String(temperature)
+  const prompt = promptText(state, options)
   return [
     `会话状态：tone=${state.tone}  temp=${temperatureText}  web=${state.web ? 'on' : 'off'}  thinking=${thinking}`,
-    `系统提示：${promptForTone(state).length} 字符（${describePromptLength(state)}）`,
+    `系统提示：${prompt.length} 字符（${describePromptLength(prompt)}）`,
   ].join('\n')
-}/**
+}
+
+/**
+ * Render the system prompt this session would send.
+ *
  * @param {import('./session.js').ChatSessionState} state
+ * @param {import('./options.js').ChatOptions} options
  * @returns {string}
  */
-function describePromptLength(state) {
-  const text = promptForTone(state)
-  if (text.length === 0) return '为空，字段不出现'
+function promptText(state, options) {
+  return promptForTone({ ...state, includeDate: options.includeDate })
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function describePromptLength(text) {
+  if (text.length === 0) return '当前语气不添加提示文本'
   return 'complete 段，其余工程提示词全部丢弃'
 }
 
@@ -90,7 +103,7 @@ export function savingsText(state, options, sessionId) {
     `本次会话：${stats.calls} 次请求，输入 ${stats.input} tokens，输出 ${stats.output} tokens。`,
     `按 Standard 基线 ${options.savingsBaseline}/次 估算，${sign}约 ${Math.abs(stats.saved).toLocaleString('en-US')} 输入 tokens` +
       `${stats.ratio > 0 ? `（约 ${stats.ratio.toFixed(1)} 倍）` : ''}。`,
-    '这是估算值，不是账单；仅按 token 计，未含缓存与思考 token 差异。',
+    '输入包含缓存读取和写入。节省量是估算值，未按缓存或思考的费率折算。',
   ].join('\n')
 }
 
@@ -103,14 +116,15 @@ export function savingsText(state, options, sessionId) {
 export function parseTone(raw) {
   const trimmed = raw.trim()
   if (trimmed.length === 0) return { error: `用法：/tone ${TONES.join('|')}` }
-  const [head, ...rest] = trimmed.split(/\s+/)
+  const head = trimmed.split(/\s+/, 1)[0]
   const alias = head === 'web' ? 'web-tone' : head
   if (!TONES.includes(alias)) return { error: `未知语气 "${head}"，可选：${TONES.join(', ')}` }
   if (alias === 'custom') {
-    const text = rest.join(' ').trim()
+    const text = trimmed.slice(head.length).trim()
     if (text.length === 0) return { error: 'custom 需要跟一段提示词，例如：/tone custom 你是简洁的助手' }
     return { tone: 'custom', customPrompt: text }
   }
+  if (trimmed !== head) return { error: '只有 /tone custom 可以附带提示词。' }
   return { tone: alias }
 }
 
@@ -160,18 +174,24 @@ export function parseThink(raw) {
  */
 export function registerChatCommands(ctx, deps) {
   const { options, warn, trace } = deps
+  // Different agent wrappers can share one session. Even a new selection
+  // identical to the old one must supersede a pending validation.
+  /** @type {WeakMap<import('./session.js').ChatSessionState, symbol>} */
+  const thinkTickets = new WeakMap()
+  const channel = options.webSearchProvider === 'inherit'
+    ? '搜索通道：跟随宿主设置（webSearchProvider: "inherit"）'
+    : '搜索通道：预设内独立隔离（deepseek-official）'
 
   const handleStatus = (agent) => {
     const state = deps.stateOf(agent)
-    const actual = agent?.model?.current?.()?.reasoningEffort
-    const recorded = state.thinking === 'auto'
-      ? (actual ?? (options.defaultThinking === 'off' ? '关闭' : '适配器默认'))
-      : state.thinking
-    const thinking = state.thinking === 'auto' ? `${recorded}（auto）` : `${recorded}（pin）`
+    const selection = agent?.model?.current?.()
+    const actual = selection?.reasoningEffort
+    // A model-seat or composer selection can supersede the last /think pin.
+    const mode = state.thinking === 'auto' ? 'auto' : actual === state.thinking ? 'pin' : '模型选择'
+    const defaultOff = !state.thinkingSelected && options.defaultThinking === 'off' && isDeepSeekProvider(selection?.provider)
+    const current = actual ?? (defaultOff ? '关闭' : '适配器默认')
+    const thinking = `${current}（${mode}）`
     const base = statusText(state, options, thinking)
-    const channel = options.webSearchProvider === 'inherit'
-      ? '搜索通道：跟随宿主设置（webSearchProvider: "inherit"）'
-      : '搜索通道：预设内独立隔离（默认 deepseek-official，免按次费；只计模型 token）'
     return `${base}\n${channel}`
   }
 
@@ -197,76 +217,94 @@ export function registerChatCommands(ctx, deps) {
       trace?.({ via: 'command:save', ok, path: deps.savePath })
       return ok
         ? `已写入 ${deps.savePath}：tone=${state.tone} web=${state.web ? 'on' : 'off'}`
-        : `写入 ${deps.savePath} 失败，详情见日志`
+        : { kind: 'error', text: `写入 ${deps.savePath} 失败，详情见日志` }
     }
-    return `未知子命令 "${input}"。可用：/chat、/chat help、/chat savings、/chat save`
+    return { kind: 'error', text: `未知子命令 "${input}"。可用：/chat、/chat help、/chat savings、/chat save` }
   }
 
   const handleTone = (invocation) => {
     const parsed = parseTone(String(invocation?.rawInput ?? ''))
-    if (parsed.error !== undefined) return parsed.error
+    if (parsed.error !== undefined) return { kind: 'error', text: parsed.error }
     const state = deps.stateOf(invocation?.agent)
     if (parsed.tone !== undefined) state.tone = parsed.tone
     if (parsed.customPrompt !== undefined) state.customPrompt = parsed.customPrompt
     trace?.({ via: 'command:tone', instance: INSTANCE_ID, sessionId: invocation?.agent?.session?.id ?? null, tone: state.tone, customLength: state.customPrompt.length })
-    return `语气切到 ${state.tone}。系统提示 ${promptForTone(state).length} 字符。`
+    return `语气切到 ${state.tone}。系统提示 ${promptText(state, options).length} 字符。`
   }
 
   const handleTemperature = (invocation) => {
     const parsed = parseTemperature(String(invocation?.rawInput ?? ''), warn)
-    if (parsed.error !== undefined) return parsed.error
+    if (parsed.error !== undefined) return { kind: 'error', text: parsed.error }
     const state = deps.stateOf(invocation?.agent)
     if (parsed.temperature !== undefined) state.temperature = parsed.temperature
     const effective = resolveTemperature(state, options)
     trace?.({ via: 'command:temp', choice: state.temperature, effective })
-    return `温度设为 ${String(state.temperature)}（下一轮生效：${effective === null ? '不发送' : String(effective)}）。`
+    if (effective === null) return `温度设为 ${state.temperature}，不发送 temperature。`
+    return `温度设为 ${state.temperature}（思考关闭时生效：${effective}）。`
   }
 
-  const handleThink = (invocation) => {
+  const handleThink = async (invocation) => {
     const parsed = parseThink(String(invocation?.rawInput ?? ''))
-    if (parsed.error !== undefined) return parsed.error
+    if (parsed.error !== undefined) return { kind: 'error', text: parsed.error }
     const agent = invocation?.agent
     const state = deps.stateOf(agent)
-    if (parsed.thinking !== undefined) state.thinking = parsed.thinking
-    const current = agent?.model?.current?.()
-    let applied = '仅影响本会话的温度规则（当前 agent 无模型选择）'
-    if (current?.provider !== undefined && current?.model !== undefined) {
-      try {
-        /** @type {{ provider: string, model: string, reasoningEffort?: string }} */
-        const selection = { provider: current.provider, model: current.model }
-        if (parsed.effort !== undefined) selection.reasoningEffort = parsed.effort
-        agent.model.select(selection)
-        applied = parsed.effort === undefined ? '已回到适配器默认档位' : `已切到 ${parsed.effort}`
-      } catch (error) {
-        warn(`could not switch thinking: ${error instanceof Error ? error.message : String(error)}`)
-        applied = '切换失败，详情见日志'
-      }
+    const current = { ...agent?.model?.current?.() }
+    if (current.provider === undefined || current.model === undefined) {
+      return { kind: 'error', text: '请先选择模型，再切换思考档位。' }
     }
+    const cancelled = { kind: 'error', text: '操作已取消或模型选择已更改，未切换思考档位。' }
+    if (invocation.signal?.aborted) return cancelled
+    const ticket = Symbol()
+    thinkTickets.set(state, ticket)
+    try {
+      /** @type {{ provider: string, model: string, reasoningEffort?: string }} */
+      const selection = { provider: current.provider, model: current.model }
+      if (parsed.effort !== undefined) selection.reasoningEffort = parsed.effort
+      // Like DSH's model picker, validate before recording. Keep the original
+      // selection: the returned config materializes defaults even for /think auto.
+      if (typeof ctx.llm?.resolveCallConfig === 'function') {
+        await ctx.llm.resolveCallConfig(selection, invocation.signal)
+        const latest = agent.model.current()
+        if (thinkTickets.get(state) !== ticket || invocation.signal?.aborted
+          || latest?.provider !== current.provider || latest.model !== current.model
+          || latest.reasoningEffort !== current.reasoningEffort) {
+          return cancelled
+        }
+      }
+      agent.model.select(selection)
+    } catch (error) {
+      if (thinkTickets.get(state) !== ticket || invocation.signal?.aborted) return cancelled
+      if (error instanceof Error && 'code' in error && error.code === 'UNSUPPORTED_REASONING_EFFORT') {
+        return { kind: 'error', text: `当前模型不支持 ${parsed.effort} 档，请在模型选择器中查看可用档位。` }
+      }
+      warn(`could not switch thinking: ${error instanceof Error ? error.message : String(error)}`)
+      return { kind: 'error', text: '思考档位切换失败，详情见日志。' }
+    }
+    if (parsed.thinking !== undefined) state.thinking = parsed.thinking
+    state.thinkingSelected = true
+    const applied = parsed.effort === undefined ? '已回到适配器默认档位' : `已切到 ${parsed.effort}`
     const actual = agent?.model?.current?.()?.reasoningEffort ?? '适配器默认'
     trace?.({ via: 'command:think', instance: INSTANCE_ID, sessionId: agent?.session?.id ?? null, choice: state.thinking, effort: parsed.effort ?? null })
-    return [
+    let temperatureHint = '思考开启时不发送 temperature，避免与思考模式冲突。'
+    if (parsed.effort === 'off') {
+      temperatureHint = resolveTemperature(state, options) === null
+        ? '温度已关闭，不发送 temperature。' : '思考关闭时可发送 temperature。'
+    }
+    const text = [
       `思考档位：${state.thinking}（模型当前：${actual}）。${applied}。`,
-      parsed.effort === 'off'
-        ? '温度会照常发送（思考关闭时可发送 temperature）。'
-        : '思考开启时不发送 temperature，避免与思考模式冲突。',
+      temperatureHint,
     ].join('\n')
+    return { kind: 'success', text }
   }
 
   const handleWeb = (invocation) => {
     const value = String(invocation?.rawInput ?? '').trim().toLowerCase()
-    if (value !== 'on' && value !== 'off') return '用法：/web on|off'
+    if (value !== 'on' && value !== 'off') return { kind: 'error', text: '用法：/web on|off' }
     const state = deps.stateOf(invocation?.agent)
     state.web = value === 'on'
     trace?.({ via: 'command:web', instance: INSTANCE_ID, sessionId: invocation?.agent?.session?.id ?? null, web: state.web })
-    if (!state.web) return '联网已关闭：请求里不再包含任何工具定义。'
-    const isolated = options.webSearchProvider !== 'inherit'
-    return [
-      '联网已开启：本轮起只额外提供 web_search 与 web_fetch 两个工具（实测约 +455 input tokens）。',
-      isolated
-        ? '搜索通道：预设内隔离的 deepseek-official（模型调用触发的搜索只计 token，不按次收费）。'
-        : '搜索通道：跟随宿主设置。若宿主的 Search Provider 是 deepseek-search-api，搜索会按次收费（¥5/1k 次）；' +
-          '改成 deepseek-official 才享受「只计 token」的政策。',
-    ].join('\n')
+    if (!state.web) return '联网已关闭：不再提供 web_search 与 web_fetch。'
+    return `联网已开启：本会话可以使用 web_search 与 web_fetch。\n${channel}`
   }
 
   const definitions = [
@@ -283,9 +321,14 @@ export function registerChatCommands(ctx, deps) {
         name: definition.name,
         description: definition.description,
         input: definition.input,
-        // The rc.5 command contract is `{ kind: 'success', text }` or
+        // Avoid a second copy of custom prompts in the host's command/run log.
+        ...(definition.name === 'tone' ? { recordInput: false } : {}),
+        // The DSH command contract is `{ kind: 'success', text }` or
         // `{ kind: 'error', text }`; anything else is rejected by the gateway.
-        handler: (/** @type {any} */ invocation) => ({ kind: 'success', text: definition.handler(invocation) }),
+        handler: (/** @type {any} */ invocation) => {
+          const result = definition.handler(invocation)
+          return typeof result === 'string' ? { kind: 'success', text: result } : result
+        },
       })
     } catch (error) {
       warn(`could not register /${definition.name}: ${error instanceof Error ? error.message : String(error)}`)

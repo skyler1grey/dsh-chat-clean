@@ -25,7 +25,15 @@
  *   - `dsh_plugin_packages` is filtered from the prepared extension fields.
  *
  * Other presets are left untouched. This is a compatibility shim against DSH
- * 0.3.0-rc.3 internals; re-check the private service shapes after DSH upgrades.
+ * 0.4.0-rc.1 internals; re-check the private service shapes after DSH upgrades.
+ *
+ * DSH 0.4 types `DeepSeekLlmApiExtensionRequest.body` as readonly, but its
+ * DeepSeek adapter still passes the freshly serialized, extensible request
+ * object to `prepare()` before building the HTTP payload. Rewriting that
+ * request-local object is therefore still effective. It is never shared with
+ * the persisted session or the provider's options. If a later DSH freezes or
+ * clones the body before calling providers, move this allowlist to a
+ * pre-serialization hook and repeat the HTTP body probes.
  *
  * @module @skyler1grey/dsh-chat-clean/wire-minimal
  */
@@ -254,9 +262,11 @@ export function installWireMinimal(ctx, warn) {
     warn('session-log-deepseek exclusion API unavailable; the wire filter will omit its field without accepting it')
   }
 
-  // Suppress model-generated titles for chat-clean sessions. The local fallback
-  // title still exists. Both automatic scheduling and explicit refresh reach the
-  // title provider through these two SessionTitleService methods.
+  // Suppress model-generated titles for chat-clean sessions. DSH 0.4 routes the
+  // title provider through `auxiliary-model`, but both automatic scheduling and
+  // explicit refresh still reach the provider through these SessionTitleService
+  // methods, so this remains the narrow choke point. The local fallback title
+  // still exists.
   let titleState
   const titles = service(ctx, 'sessionTitle')
   if (titles !== undefined && typeof titles.startPending === 'function' && typeof titles.refresh === 'function') {

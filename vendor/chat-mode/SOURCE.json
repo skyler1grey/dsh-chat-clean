@@ -1,11 +1,14 @@
 {
   "package": "dsh-plugin-chat-mode",
-  "version": "0.4.1",
+  "version": "0.7.11",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/XiaoFeng7418/dsh-plugin-chat-mode.git"
   },
-  "vendoredFrom": "npm tarball / GitHub release asset",
-  "reason": "DSH profiles use a hoisted pnpm linker; keeping the dependency inside this bundle makes `dsh plugin add <url>` sufficient."
+  "vendoredFrom": "GitHub tag v0.7.11 source archive (src/*.js)",
+  "reason": "DSH profiles use a hoisted pnpm linker; keeping the dependency inside this bundle makes `dsh plugin add <url>` sufficient. v0.7.11 is the upstream release that supports DSH 0.4.0-rc.1 and adds the preset tool root needed when CUA registers tools directly on an Agent.",
+  "localPatches": [
+    "src/index.js: CHAT_PRESET_ID is 'chat-clean' instead of upstream's 'chat-mode', because this copy is embedded in the chat-clean preset."
+  ]
 }

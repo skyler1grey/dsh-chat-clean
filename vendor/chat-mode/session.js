@@ -2,9 +2,9 @@
  * Per-session chat state: tone, temperature override, web toggle and the usage
  * counter behind `/chat savings`.
  *
- * State is keyed by the agent object, so two sessions never share a tone or a
- * web switch, and a released agent is garbage-collected with its WeakMap entry.
- * Usage is keyed by session id because `llm/stream` only carries that.
+ * Commands and hooks can receive different wrappers for the same session.
+ * Share by session id until the session leaves the store, with a WeakMap
+ * fallback for agents that have no session yet.
  *
  * @module dsh-plugin-chat-mode/session
  */
@@ -23,6 +23,8 @@
  * @property {string} customPrompt Text used by the `custom` tone.
  * @property {TemperatureChoice} temperature `auto` follows the preset config.
  * @property {ThinkChoice} thinking `auto` leaves the recorded reasoning level alone.
+ * @property {boolean} [thinkingSelected] An explicit /think overrides the first-turn default, even for auto.
+ * @property {number} [lastTemperature] Last temperature supplied by Chat in the request header.
  * @property {boolean} web Whether the two web tools are exposed.
  */
 
@@ -60,6 +62,12 @@ export const INSTANCE_ID = Math.random().toString(36).slice(2, 8)
 
 /** @type {Map<string, SessionUsage>} */
 const USAGE = new Map()
+
+/** @param {string} sessionId Session leaving the host's live store. */
+export function forgetSession(sessionId) {
+  SESSION_STATES.delete(sessionId)
+  USAGE.delete(sessionId)
+}
 
 /**
  * Read (or lazily create) the state of one agent.
@@ -105,18 +113,22 @@ export function resolveTemperature(state, options) {
 }
 
 /**
- * Add one provider-reported usage chunk to a session.
+ * Add the final usage of one assistant message. DSH reports disjoint input
+ * counters. totalTokens and reasoningTokens overlap these counters or output.
  *
  * @param {string | undefined} sessionId
- * @param {{ inputTokens?: number, outputTokens?: number }} usage
+ * @param {{ inputTokens?: number, cacheReadTokens?: number, cacheWriteTokens?: number, outputTokens?: number }} usage
  */
 export function addUsage(sessionId, usage) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return
+  const input = (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  const output = usage.outputTokens ?? 0
   const current = USAGE.get(sessionId) ?? { input: 0, output: 0, calls: 0 }
-  current.input += Number(usage.inputTokens ?? 0)
-  current.output += Number(usage.outputTokens ?? 0)
+  current.input += input
+  current.output += output
   current.calls += 1
   USAGE.set(sessionId, current)
+  return { input, output }
 }
 
 /**

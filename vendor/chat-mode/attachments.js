@@ -6,21 +6,21 @@
  * removes that dead end without giving the model any file access:
  *
  * 1. in `agent/pre-step` every `file` block in the *current* request is
- *    replaced by text: small UTF-8 files and `.docx` documents are inlined
+ *    replaced by text: UTF-8, BOM-marked UTF-16 and `.docx` are inlined
  *    (bounded), everything else gets an honest one-line note;
  * 2. `read_attachment` is the only tool this plugin adds for uploads. It takes
  *    an `attachment_id`, and only accepts ids from the last user message of the
  *    current turn — no path ever reaches the model and no other file is
  *    reachable through it;
  * 3. the tool is visible exactly while that turn still has attachments, so a
- *    follow-up text-only message returns the request to zero tools.
+ *    follow-up text-only message no longer exposes the attachment tool.
  *
  * Format tables and limits live in `docs/TECHNICAL.md`.
  *
  * @module dsh-plugin-chat-mode/attachments
  */
 
-import { readFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { inflateRawSync } from 'node:zlib'
 
 /** Tool name that reads one attachment of the current turn. */
@@ -34,19 +34,6 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024
 
 /** Hard cap on one inflated DOCX part. */
 const MAX_PART_BYTES = 8 * 1024 * 1024
-
-/** Bytes used to decide whether a file looks binary. */
-const SNIFF_BYTES = 4096
-
-/** Extensions read as text even when the sniff is inconclusive. */
-const TEXT_EXTENSIONS = new Set([
-  'txt', 'text', 'md', 'markdown', 'mdx', 'rst', 'json', 'jsonl', 'json5', 'yaml', 'yml',
-  'toml', 'ini', 'cfg', 'conf', 'env', 'log', 'csv', 'tsv', 'xml', 'html', 'htm', 'xhtml',
-  'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'vue', 'svelte', 'py',
-  'rb', 'php', 'java', 'kt', 'kts', 'go', 'rs', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'swift',
-  'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd', 'sql', 'graphql', 'gql', 'proto', 'tex',
-  'gitignore', 'dockerfile', 'makefile', 'lock', 'srt', 'vtt',
-])
 
 /** One attachment reference, normalized across engines. */
 /**
@@ -87,7 +74,7 @@ export function rememberTurnAttachments(agent, messages) {
  * hook runs, so the allow list for the turn has to be in place at claim time;
  * otherwise the attachment tool is missing from the very step that needs it.
  * A claim of a text-only message clears the list, which returns the next
- * request to zero tools without a cleanup step.
+ * request to its usual tool set without a cleanup step.
  *
  * @param {any} agent Agent whose inbox claim is being processed.
  * @param {any} message The claimed message.
@@ -95,7 +82,7 @@ export function rememberTurnAttachments(agent, messages) {
  */
 export function rememberClaimedMessage(agent, message) {
   if (agent === undefined || agent === null) return new Map()
-  if (message?.role !== 'user' || !Array.isArray(message.content)) return turnAttachments(agent)
+  if (message?.role !== 'user') return turnAttachments(agent)
   const files = collectFromMessage(message)
   turnFiles.set(agent, files)
   return files
@@ -127,7 +114,7 @@ export function collectLastUserAttachments(messages) {
   if (!Array.isArray(messages)) return new Map()
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message?.role !== 'user' || !Array.isArray(message.content)) continue
+    if (message?.role !== 'user') continue
     return collectFromMessage(message)
   }
   return new Map()
@@ -141,6 +128,7 @@ export function collectLastUserAttachments(messages) {
  */
 function collectFromMessage(message) {
   const files = new Map()
+  if (!Array.isArray(message.content)) return files
   for (const block of message.content) {
     const ref = normalizeFileBlock(block)
     if (ref !== undefined) files.set(ref.id, ref)
@@ -168,9 +156,7 @@ function normalizeFileBlock(block) {
  * Replace the readable `file` blocks of the request with text.
  *
  * Only the ids of the current turn are inlined; a block from an older turn
- * keeps its own shape, so history is never rewritten. The host's "Read that
- * path with your file tools" handle never appears for the current upload,
- * because no `file` block of that id survives this projection.
+ * keeps its own shape, so history is never rewritten.
  *
  * @param {readonly any[]} messages
  * @param {Map<string, AttachmentRef>} allowed
@@ -179,47 +165,27 @@ function normalizeFileBlock(block) {
  */
 export async function projectAttachments(messages, allowed, describe) {
   if (!Array.isArray(messages) || allowed.size === 0) return messages
-  /** @type {Map<string, Promise<string>>} */
-  const pending = new Map()
-  let changed = false
-  const next = []
-  for (const message of messages) {
-    if (!hasFileBlock(message)) {
-      next.push(message)
+  // Upload IDs are content hashes: an older message may have the very
+  // same ID under a different name. Never use it to describe the new file.
+  const index = messages.findLastIndex(message => message?.role === 'user'
+    && Array.isArray(message.content)
+    && message.content.some(block => block?.type === 'file' && allowed.has(block.attachment?.attachmentId)))
+  if (index < 0) return messages
+  const message = messages[index]
+  const content = []
+  const descriptions = new Map()
+  for (const block of message.content) {
+    const ref = block?.type === 'file' ? allowed.get(block.attachment?.attachmentId) : undefined
+    if (!ref) {
+      content.push(block)
       continue
     }
-    const content = []
-    let messageChanged = false
-    for (const block of message.content) {
-      const ref = normalizeFileBlock(block)
-      if (ref === undefined || !allowed.has(ref.id)) {
-        content.push(block)
-        continue
-      }
-      let text = pending.get(ref.id)
-      if (text === undefined) {
-        text = describe(ref)
-        pending.set(ref.id, text)
-      }
-      content.push({ type: 'text', text: await text })
-      messageChanged = true
-    }
-    if (messageChanged) {
-      changed = true
-      next.push({ ...message, content })
-    } else {
-      next.push(message)
-    }
+    if (!descriptions.has(ref.id)) descriptions.set(ref.id, await describe(ref))
+    content.push({ type: 'text', text: descriptions.get(ref.id) })
   }
-  return changed ? next : messages
-}
-
-/**
- * @param {any} message
- * @returns {boolean}
- */
-function hasFileBlock(message) {
-  return Array.isArray(message?.content) && message.content.some((block) => block?.type === 'file')
+  const next = messages.slice()
+  next[index] = { ...message, content }
+  return next
 }
 
 /**
@@ -236,17 +202,29 @@ export function describeAttachment(ref, loaded, range = {}) {
   if (bytes === undefined) return [header, loaded?.reason ?? unavailableReason(ref)].join('\n')
   const extracted = extractAttachmentText(ref.name, bytes)
   if (extracted.kind !== 'text') return [header, extracted.note].join('\n')
-  const offset = Number.isFinite(range.offset) && Number(range.offset) > 0 ? Math.floor(Number(range.offset)) : 0
+  const { text } = extracted
+  const total = text.length
+  let offset = Number.isFinite(range.offset) ? Math.max(0, Math.floor(Number(range.offset))) : 0
+  if (offset >= total) return `${header}\n[end of attachment; ${total} characters]`
   const limit = Number.isFinite(range.limit) && Number(range.limit) > 0
-    ? Math.min(INLINE_TEXT_LIMIT * 4, Math.floor(Number(range.limit)))
+    ? Math.max(1, Math.min(INLINE_TEXT_LIMIT * 4, Math.floor(Number(range.limit))))
     : INLINE_TEXT_LIMIT
-  const total = extracted.text.length
-  const slice = extracted.text.slice(offset, offset + limit)
-  const lines = [header, extracted.note === undefined ? slice : `${extracted.note}\n${slice}`]
-  if (offset > 0 || offset + slice.length < total) {
-    lines.push(`[showing characters ${offset}–${offset + slice.length} of ${total}; call ${ATTACHMENT_TOOL_NAME} with offset to continue]`)
+  // Keep the host's UTF-16 offsets. Back up at split pairs; a one-unit
+  // request starting at an astral character must still make progress.
+  if (splitsPair(text, offset)) offset--
+  let end = Math.min(total, offset + limit)
+  if (splitsPair(text, end)) end += end === offset + 1 ? 1 : -1
+  const lines = [header, text.slice(offset, end)]
+  if (offset > 0 || end < total) {
+    const next = end < total ? `; call ${ATTACHMENT_TOOL_NAME} with offset=${end} to continue` : ''
+    lines.push(`[showing characters ${offset}–${end} of ${total}${next}]`)
   }
   return lines.join('\n')
+}
+
+/** @param {string} text @param {number} index */
+function splitsPair(text, index) {
+  return (text.codePointAt(index - 1) ?? 0) > 0xffff
 }
 
 /**
@@ -262,7 +240,7 @@ function unavailableReason(ref) {
  *
  * @param {string} name File name as uploaded.
  * @param {Buffer} bytes Exact uploaded bytes.
- * @returns {{ kind: 'text', text: string, note?: string } | { kind: 'other', note: string }}
+ * @returns {{ kind: 'text', text: string } | { kind: 'other', note: string }}
  */
 export function extractAttachmentText(name, bytes) {
   const lower = String(name).toLowerCase()
@@ -279,12 +257,10 @@ export function extractAttachmentText(name, bytes) {
       note: '[This is a legacy .doc binary. Lightweight chat cannot read it; suggest re-saving as .docx, or switch to Standard mode.]',
     }
   }
-  if (extension === 'docx' || (looksZip(bytes) && extension !== 'docx')) {
-    if (extension === 'docx') {
-      const text = readDocxText(bytes)
-      if (text !== undefined) return { kind: 'text', text }
-      return { kind: 'other', note: '[This .docx could not be extracted (its word/document.xml is missing or unreadable). Say so rather than guessing.]' }
-    }
+  if (extension === 'docx') {
+    const text = readDocxText(bytes)
+    if (text !== undefined) return { kind: 'text', text }
+    return { kind: 'other', note: '[This .docx could not be extracted (word/document.xml is missing, unreadable or over 8 MiB). Say so rather than guessing.]' }
   }
   if (['xlsx', 'xls', 'pptx', 'ppt', 'odt', 'ods', 'odp', 'zip', '7z', 'rar', 'gz', 'tgz'].includes(extension)) {
     return {
@@ -298,17 +274,26 @@ export function extractAttachmentText(name, bytes) {
       note: '[This is an image file uploaded as a document. Vision input works when the picture is attached as an image; suggest re-attaching it as a photo.]',
     }
   }
-  if (looksBinary(bytes) && !TEXT_EXTENSIONS.has(extension)) {
-    return {
-      kind: 'other',
-      note: '[This file looks binary and cannot be read as text. Say so instead of guessing its contents.]',
-    }
-  }
-  const text = bytes.toString('utf8').replace(/^\uFEFF/, '')
-  if (text.includes('\u0000')) {
-    return { kind: 'other', note: '[This file contains binary data; say so instead of guessing.]' }
+  const text = decodeText(bytes)
+  if (text === undefined) {
+    return { kind: 'other', note: '[This file is binary or uses an unsupported encoding. Suggest re-saving as UTF-8 instead of guessing its contents.]' }
   }
   return { kind: 'text', text }
+}
+
+/** @param {Buffer} bytes */
+function decodeText(bytes) {
+  // UTF-16 exports from Windows often contain NUL bytes. Only select that
+  // encoding with an explicit BOM, and reject malformed input in either case.
+  const bom = bytes.length >= 2 ? bytes.readUInt16BE(0) : 0
+  const encoding = bom === 0xfffe ? 'utf-16le' : bom === 0xfeff ? 'utf-16be' : 'utf-8'
+  if (encoding === 'utf-8' && bytes.includes(0)) return undefined
+  try {
+    const text = new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    return text.includes('\u0000') ? undefined : text
+  } catch {
+    return undefined
+  }
 }
 
 /** Extensions whose bytes are pictures, not documents. */
@@ -332,23 +317,6 @@ function looksLegacyWord(bytes) {
 }
 
 /**
- * @param {Buffer} bytes
- * @returns {boolean}
- */
-function looksZip(bytes) {
-  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
-}
-
-/**
- * @param {Buffer} bytes
- * @returns {boolean}
- */
-function looksBinary(bytes) {
-  const sample = bytes.subarray(0, SNIFF_BYTES)
-  return sample.includes(0)
-}
-
-/**
  * Read `word/document.xml` out of a DOCX container and turn it into text.
  *
  * @param {Buffer} bytes
@@ -357,7 +325,8 @@ function looksBinary(bytes) {
 export function readDocxText(bytes) {
   const xml = readZipEntry(bytes, 'word/document.xml')
   if (xml === undefined) return undefined
-  return docxXmlToText(xml.toString('utf8'))
+  const text = decodeText(xml)
+  return text === undefined ? undefined : docxXmlToText(text)
 }
 
 /**
@@ -402,7 +371,7 @@ function readZipMember(bytes, localOffset, method, compressedSize) {
   const end = start + compressedSize
   if (end > bytes.length) return undefined
   const payload = bytes.subarray(start, end)
-  if (method === 0) return payload.subarray(0, MAX_PART_BYTES)
+  if (method === 0) return payload.length <= MAX_PART_BYTES ? payload : undefined
   if (method !== 8) return undefined
   try {
     return inflateRawSync(payload, { maxOutputLength: MAX_PART_BYTES })
@@ -431,18 +400,51 @@ function findEndOfCentralDirectory(bytes) {
  * @returns {string}
  */
 export function docxXmlToText(xml) {
-  const spaced = xml
-    .replace(/<w:tab\b[^>]*\/>/g, '\t')
-    .replace(/<w:br\b[^>]*\/>/g, '\n')
-    .replace(/<w:cr\b[^>]*\/>/g, '\n')
-    .replace(/<\/w:p>/g, '\n</w:p>')
-  const stripped = spaced.replace(/<[^>]*>/g, '')
-  return decodeXmlEntities(stripped)
-    .replace(/\r\n?/g, '\n')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  // Read text runs instead of stripping markup: XML also contains field
+  // instructions, deleted revisions, and whitespace between consecutive runs.
+  // Walk the bounded part once, without building a DOM or resolving entities
+  // beyond the built-ins handled by decodeXmlEntities.
+  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>|[^<]+/g
+  const parts = []
+  let inText = false
+  let skip = 0
+  let cellStart = 0
+  for (const [token, literal] of xml.matchAll(tokens)) {
+    if (literal !== undefined || token[0] !== '<') {
+      if (inText && !skip) parts.push(literal ?? decodeXmlEntities(token))
+      continue
+    }
+    // Match the local name so alternate Word prefixes and math runs work.
+    const tag = /^<\/?(?:[\w.-]+:)?([\w.-]+)/.exec(token)
+    if (!tag) continue
+    const name = tag[1]
+    const closing = token[1] === '/'
+    const empty = token.endsWith('/>')
+    // Paragraph properties may contain tab stops, not actual text tabs.
+    if (skip || name === 'del' || name === 'moveFrom' || name === 'pPr') {
+      if (!empty) skip += closing ? -1 : 1
+      continue
+    }
+    if (!closing && name === 'tc') cellStart = parts.length
+    if (name === 't') inText = !closing && !empty
+    else if (!closing && name === 'tab') parts.push('\t')
+    else if (!closing && (name === 'br' || name === 'cr')) parts.push('\n')
+    else if (closing || empty) {
+      if (name === 'p') parts.push('\n')
+      // Replace only the last paragraph break of each cell, and the last
+      // cell separator of each row. Interior paragraphs stay intact.
+      if (name === 'tc') {
+        if (parts.length > cellStart && parts.at(-1) === '\n') parts.pop()
+        parts.push('\t')
+      }
+      if (name === 'tr') {
+        if (parts.at(-1) === '\t') parts.pop()
+        parts.push('\n')
+      }
+    }
+  }
+  if (parts.at(-1) === '\n') parts.pop()
+  return parts.join('').replace(/\r\n?/g, '\n')
 }
 
 /**
@@ -452,14 +454,13 @@ export function docxXmlToText(xml) {
  * @returns {string}
  */
 export function decodeXmlEntities(text) {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_match, hex) => codePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, decimal) => codePoint(Number(decimal)))
-    .replace(/&amp;/g, '&')
+  // One pass: an encoded ampersand must never start a second entity.
+  const named = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }
+  return text.replace(/&(lt|gt|quot|apos|amp|#(?:[xX][0-9a-fA-F]+|\d+));/g, (_, entity) => {
+    if (entity[0] !== '#') return named[entity]
+    const hex = entity[1] === 'x' || entity[1] === 'X'
+    return codePoint(Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10))
+  })
 }
 
 /**
@@ -467,12 +468,8 @@ export function decodeXmlEntities(text) {
  * @returns {string}
  */
 function codePoint(value) {
-  if (!Number.isFinite(value) || value <= 0 || value > 0x10ffff) return ''
-  try {
-    return String.fromCodePoint(value)
-  } catch {
-    return ''
-  }
+  if (!Number.isFinite(value) || value <= 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return ''
+  return String.fromCodePoint(value)
 }
 
 /**
@@ -482,7 +479,7 @@ function codePoint(value) {
  * them through the attachment service itself — the model cannot name a path.
  *
  * @param {object} hooks
- * @param {(ref: AttachmentRef) => Promise<{ bytes?: Buffer, reason?: string }>} hooks.load
+ * @param {(ref: AttachmentRef, signal?: AbortSignal) => Promise<{ bytes?: Buffer, reason?: string }>} hooks.load
  * @param {(agent: any) => Map<string, AttachmentRef>} hooks.allowedOf
  * @returns {any} Tool definition accepted by `tools.register`.
  */
@@ -498,11 +495,11 @@ export function attachmentToolDefinition({ load, allowedOf }) {
       },
       offset: {
         type: 'number',
-        description: 'Character offset to start from. Omit to start at the beginning.',
+        description: 'Start at the offset shown on the previous page (UTF-16 units, default 0).',
       },
       limit: {
         type: 'number',
-        description: 'Maximum characters to return (default 8192, at most 32768).',
+        description: 'Page size in UTF-16 units (default 8192, maximum 32768; surrogate pairs stay together).',
       },
     },
     output: {
@@ -517,13 +514,18 @@ export function attachmentToolDefinition({ load, allowedOf }) {
     isConcurrencySafe: () => true,
     async execute(args, execution) {
       const agent = execution?.agent
+      const signal = execution?.signal
+      signal?.throwIfAborted()
       const allowed = allowedOf(agent)
       const id = typeof args?.attachment_id === 'string' ? args.attachment_id.trim() : ''
       const ref = allowed.get(id)
       if (ref === undefined) {
         throw new Error(`${ATTACHMENT_TOOL_NAME} can only read an attachment from the current user message; "${id}" is not one of them`)
       }
-      const loaded = await load(ref)
+      const loaded = await load(ref, signal)
+      signal?.throwIfAborted()
+      // A new turn creates a new allow list, even for an identical upload.
+      if (allowedOf(agent) !== allowed) throw new Error('Attachment is no longer part of the current user message')
       const text = describeAttachment(ref, loaded, { offset: args?.offset, limit: args?.limit })
       return { text }
     },
@@ -534,10 +536,13 @@ export function attachmentToolDefinition({ load, allowedOf }) {
  * Load attachment bytes through the host attachment service.
  *
  * @param {() => any} getService Resolves the `attachments` service on demand.
- * @returns {(ref: AttachmentRef) => Promise<{ bytes?: Buffer, reason?: string }>}
+ * @returns {(ref: AttachmentRef, signal?: AbortSignal) => Promise<{ bytes?: Buffer, reason?: string }>}
  */
 export function createAttachmentLoader(getService) {
-  return async (ref) => {
+  return async (ref, signal) => {
+    signal?.throwIfAborted()
+    const tooLarge = () => ({ reason: `[The attachment "${ref.name}" is larger than ${MAX_FILE_BYTES} bytes and was not loaded. Suggest a smaller upload or Standard mode.]` })
+    if (ref.bytes > MAX_FILE_BYTES) return tooLarge()
     let service
     try {
       service = getService()
@@ -547,31 +552,36 @@ export function createAttachmentLoader(getService) {
     if (service === undefined) {
       return { reason: `[The attachment store is not available in this environment, so "${ref.name}" cannot be read. Say so instead of guessing.]` }
     }
-    let hostPath
     try {
-      hostPath = service.fileHostPath({ attachmentId: ref.id, name: ref.name, bytes: ref.bytes })
-    } catch (error) {
-      return { reason: `[The attachment "${ref.name}" could not be resolved (${messageOf(error)}). Say so instead of guessing.]` }
-    }
-    if (typeof hostPath !== 'string' || hostPath.length === 0) {
-      return { reason: `[The attachment "${ref.name}" has no readable copy in this environment. Say so instead of guessing.]` }
-    }
-    try {
-      const bytes = readFileSync(hostPath)
-      if (bytes.length > MAX_FILE_BYTES) {
-        return { reason: `[The attachment "${ref.name}" is larger than ${MAX_FILE_BYTES} bytes and was not loaded. Suggest a smaller upload or Standard mode.]` }
+      const hostPath = service.fileHostPath({ attachmentId: ref.id, name: ref.name, bytes: ref.bytes })
+      signal?.throwIfAborted()
+      if (typeof hostPath !== 'string' || hostPath.length === 0) return { reason: unavailableReason(ref) }
+      const file = await open(hostPath, 'r')
+      try {
+        signal?.throwIfAborted()
+        // Check the stored copy too. Some hosts supply a zero or stale byte count.
+        const { size } = await file.stat()
+        signal?.throwIfAborted()
+        if (size > MAX_FILE_BYTES) return tooLarge()
+        const bytes = Buffer.alloc(size)
+        let offset = 0
+        while (offset < size) {
+          // Bound unnecessary I/O after cancellation even on a large upload.
+          const count = Math.min(size - offset, 1024 * 1024)
+          const { bytesRead } = await file.read(bytes, offset, count, null)
+          signal?.throwIfAborted()
+          if (bytesRead === 0) return { reason: unavailableReason(ref) }
+          offset += bytesRead
+        }
+        return { bytes }
+      } finally {
+        await file.close()
       }
-      return { bytes }
-    } catch (error) {
-      return { reason: `[The attachment "${ref.name}" could not be read (${messageOf(error)}). Say so instead of guessing.]` }
+    } catch {
+      signal?.throwIfAborted()
+      // Filesystem and store errors often contain absolute paths. The note is
+      // included in the model input, so only refer to the uploaded filename.
+      return { reason: unavailableReason(ref) }
     }
   }
-}
-
-/**
- * @param {unknown} error
- * @returns {string}
- */
-function messageOf(error) {
-  return error instanceof Error ? error.message : String(error)
 }

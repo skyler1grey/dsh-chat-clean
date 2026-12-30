@@ -1,6 +1,6 @@
 {
   "name": "@skyler1grey/dsh-chat-clean",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "main": "index.js",
   "description": "Chat（无提醒）：只发送可见聊天正文和最小协议字段；无 system、reminder、工具、思考配置、标题请求或上传元数据",
@@ -29,7 +29,7 @@
     "chat"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
+    "dsh": "^0.4.0-rc.1"
   },
   "repository": {
     "type": "git",

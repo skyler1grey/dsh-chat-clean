@@ -41,6 +41,11 @@ function presetRegistry(ctx) {
  * before it inserts a "fresh persistent PTC environment" reminder, so this
  * filter also stops that reminder at its source.
  *
+ * DSH 0.4 can register `cua_run_code` directly on each Agent, outside the
+ * inherited layer that `tools.restrict()` and the vendored chat-mode tool root
+ * govern. Patching the public `get()`/`getAll()` views keeps that tool hidden
+ * for chat-clean without touching other presets or disabling computer-use.
+ *
  * @param {any} ctx Cordis context that can resolve `agentPresets`.
  * @param {(message: string) => void} warn
  * @returns {() => void} Removes this owner's visibility predicate.
